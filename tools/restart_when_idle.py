@@ -91,6 +91,12 @@ DRY_RUN = _flag('--dry-run')
 DETACH = _flag('--detach')
 STATUS = _flag('--status')
 
+# [正在录制] 文件多久没变化就算死文件。
+# 真在录的时候 ffmpeg 每几秒就刷一次，15 分钟不动只可能是残留：
+# 实测 2026-11-28 有个 0 字节的 [正在录制]test-...flv 留在 直播回放/ 根目录，
+# 守护把它当成"一直在录"，永远等不到空闲 —— 重启也就永远不触发。
+STALE_RECORDING_SECONDS = 900
+
 
 # ----------------------------------------------------------------- log
 def log(msg, echo=True):
@@ -194,15 +200,34 @@ def running_pid():
 
 
 # ------------------------------------------------------------ 状态汇总
+def _is_stale_recording(path, size):
+    """0 字节、或 15 分钟没被动过 —— 不是正在录的文件。"""
+    try:
+        if size <= 0:
+            return True
+        return (time.time() - os.path.getmtime(path)) > STALE_RECORDING_SECONDS
+    except OSError:
+        return True
+
+
+def split_recordings(st):
+    """st.recording_files() 返回 [(path, size)]，拆成（活着的, 死文件）。"""
+    alive, stale = [], []
+    for item in st.recording_files():
+        path, size = item if isinstance(item, tuple) else (item, 0)
+        (stale if _is_stale_recording(path, size) else alive).append(path)
+    return alive, stale
+
+
 def snapshot(st):
-    parts = st.recording_files()
+    parts, stale = split_recordings(st)
     rec_ff = st.pids_ff()
     render = pids_render()
     rc = pids_rclone()
-    return parts, rec_ff, render, rc
+    return parts, rec_ff, render, rc, stale
 
 
-def describe(parts, rec_ff, render, rc):
+def describe(parts, rec_ff, render, rc, stale=()):
     bits = []
     if parts:
         bits.append(f'录制分段 {len(parts)} 个')
@@ -212,6 +237,8 @@ def describe(parts, rec_ff, render, rc):
         bits.append(f'渲染 {len(render)} 个')
     if rc:
         bits.append(f'上传 {len(rc)} 个')
+    if stale:
+        bits.append(f'忽略 {len(stale)} 个残留分段')
     return '，'.join(bits) if bits else '空闲'
 
 
@@ -357,7 +384,7 @@ def main():
     last_beat = 0.0
     try:
         while True:
-            parts, rec_ff, render, rc = snapshot(st)
+            parts, rec_ff, render, rc, stale = snapshot(st)
             recording = bool(parts) or bool(rec_ff)
 
             if recording:
@@ -365,14 +392,14 @@ def main():
                 busy_since = None
                 if time.time() - last_beat >= 600:
                     last_beat = time.time()
-                    log(f'  录制中（{describe(parts, rec_ff, render, rc)}），继续等')
+                    log(f'  录制中（{describe(parts, rec_ff, render, rc, stale)}），继续等')
             else:
                 idle_hits += 1
                 if render or rc:
                     # 录制已停，但渲染/上传还没完 —— 给它们时间，别中途打断
                     if busy_since is None:
                         busy_since = time.time()
-                        log(f'  录制已停，但{describe(parts, rec_ff, render, rc)}，'
+                        log(f'  录制已停，但{describe(parts, rec_ff, render, rc, stale)}，'
                             f'先等它跑完（上限 {RENDER_WAIT}s）')
                     waited = time.time() - busy_since
                     if RENDER_WAIT <= 0 or waited >= RENDER_WAIT:

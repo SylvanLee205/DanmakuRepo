@@ -8,7 +8,7 @@
 
 **DanmakuRepo（DMR）**：Windows 上的无人值守直播归档系统。
 自动发现 B 站/抖音开播 → 录制 → 拉弹幕转 `.ass` → ffmpeg 渲染"弹幕版" →
-推百度网盘 → 微信通知。7×24 跑着，46 个主播（2026-11-29 实盘）。
+推百度网盘 → 微信通知。7×24 跑着，45 个主播（2026-11-29 实盘）。
 录制期还会自查坏流与清晰度换档，坏源不在渲染上白烧。
 
 **生产目录**：`F:\DanmakuRepo`（本机）· Python 3.11 venv · 主入口 `main.py`
@@ -59,8 +59,8 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 ## 当前状态（2026-11-29 00:55 快照，细节看 HANDOVER.md 第 2 节）
 
 - DMR + 守护进程运行中（11-28 07:57 由 `restart_when_idle` 自动重启）
-- 任务配置 46 个（另有 110 个停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
-- `d4c00ac` 提交后还没重启 → 切段容差/静默切段尚未生效，等录制空闲自动重启
+- 任务配置 45 个（另有 110 个停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
+- 11-29 01:02 由 `restart_when_idle` 自动重启，已加载到 `29663b5`（含 `d4c00ac` 的切段容差/静默切段）
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
 
