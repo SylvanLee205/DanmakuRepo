@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 from os.path import join,exists,splitext,basename
 from datetime import datetime
 from DMR.Downloader.Danmaku import DanmakuDownloader
+from DMR.Downloader.resguard import SegmentSwitch
 from DMR.LiveAPI import *
 from DMR.state import ArtifactKind, encode_video_info, make_artifact_key
 from DMR.utils import *
@@ -670,6 +671,15 @@ class StreamDownloadTask():
                 _attempt_secs = (time.time() - _attempt_started
                                  if _attempt_started else 0)
                 if self.liveapi.Onair():
+                    # ── 主动切段不算故障（2026-11-28）────────────────────
+                    # 清晰度换档时守护会结束本段重录。原来它和真故障走同一条
+                    # 上报路径，PROGRESS 里显示成"录制过程出错"，日志里还打
+                    # "流中断（本次录到 N 秒）"—— 实际上一次都没断。
+                    if isinstance(e, SegmentSwitch):
+                        self.logger.info(f'{e}')
+                        self.stop_once()
+                        restart_cnt = 0      # 不是失败，清空退避计数
+                        continue
                     # ── 日志降噪（2026-10-16）──────────────────────────
                     # 原来直接 logger.exception(e) 会把整条带签名的流地址
                     # 打进控制台（几百字符），一次断流刷满屏幕。这里：

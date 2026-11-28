@@ -11,6 +11,7 @@ import tempfile
 import time
 from DMR.utils import *
 from DMR.LiveAPI import Onair
+from .resguard import RecordGuard
 
 
 class StreamgearsDownloader():
@@ -96,6 +97,14 @@ class StreamgearsDownloader():
             # 目前只保留 (1) —— 简单可靠，其余作为排查时的辅助观察。
             # ══════════════════════════════════════════════════════════════
 
+            # 录制期守护（坏流 / 中途换分辨率）。注意 stream-gears 实际写出的是
+            # FLV，分辨率检测只对 TS 有效，会自然降级为"只做坏流体检"。
+            guard = RecordGuard(
+                taskname=self.taskname,
+                ffmpeg=ToolsList.get('ffmpeg'),
+                enable_resolution=self.kwargs.get('segment_on_resolution_change', True),
+                enable_health=self.kwargs.get('discard_bad_stream', True),
+            )
             while not self.stoped:
                 if self.streamgears_proc.poll() is not None:
                     break
@@ -110,6 +119,13 @@ class StreamgearsDownloader():
                 # 最后一个文件不算在内
                 for p in range(len(files)-1):
                     self.segment_callback(files[p])
+
+                if files:
+                    guard.on_segment(files[-1])
+                    reason = guard.poll()
+                    if reason:
+                        self.logger.warning(reason)
+                        raise RuntimeError(reason)
 
                 time.sleep(10)
 

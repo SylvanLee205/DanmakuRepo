@@ -8,7 +8,8 @@
 
 **DanmakuRepo（DMR）**：Windows 上的无人值守直播归档系统。
 自动发现 B 站/抖音开播 → 录制 → 拉弹幕转 `.ass` → ffmpeg 渲染"弹幕版" →
-推百度网盘 → 微信通知。7×24 跑着，43 个主播（2026-11-09 实盘）。
+推百度网盘 → 微信通知。7×24 跑着，46 个主播（2026-11-29 实盘）。
+录制期还会自查坏流与清晰度换档，坏源不在渲染上白烧。
 
 **生产目录**：`F:\DanmakuRepo`（本机）· Python 3.11 venv · 主入口 `main.py`
 
@@ -17,7 +18,7 @@
 1. **`HANDOVER.md`** —— 状态快照、架构地图、**12 条铁律**、坑速查表、待办、命令速查
 2. **`docs/maintainer-log.md`** —— 完整历史：每处改动的原因与踩过的坑（末尾是最近的大改）
 3. **`docs/project_state.md`** —— 设计取舍
-4. **`tools/README.md`** —— 54 个工具脚本按用途分组（找东西按"我要干什么"翻）
+4. **`tools/README.md`** —— 58 个工具脚本按用途分组（找东西按"我要干什么"翻）
 
 读完后你必须能回答：*这项目在干什么 / 现在什么状态 / 哪些事不能做 / 出事查哪*。
 答不上来就别改代码，先继续读。
@@ -49,16 +50,17 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 566 个测试
+python -m unittest discover -s unit_tests -t .   :: 670 个测试
 python tools\check_imports.py                     :: 模块导入完整性
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
 ```
 
-## 当前状态（2026-11-09 10:40 快照，细节看 HANDOVER.md 第 2 节）
+## 当前状态（2026-11-29 00:55 快照，细节看 HANDOVER.md 第 2 节）
 
-- DMR + 守护进程运行中（进程自 11-03 05:06 起连跑 6 天，10:06 心跳正常）
-- 任务配置 43 个；状态库 `logs/dmr_state.db`
+- DMR + 守护进程运行中（11-28 07:57 由 `restart_when_idle` 自动重启）
+- 任务配置 46 个（另有 110 个停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
+- `d4c00ac` 提交后还没重启 → 切段容差/静默切段尚未生效，等录制空闲自动重启
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
 
@@ -70,3 +72,5 @@ python tools\doctor.py                            :: 体检（--export 出诊断
    旧 key 仍可去后台重置**（历史里的那份要作废）。⚠️ 但用户 11-06 明确表态
    "serve酱不急，几乎没有额度，安全的很" —— **不要催用户做这件事**
 4. Linux 移植未做（启动层是 bat/计划任务/COM），清单见 `docs/跨平台.md`
+5. 录制期守护 / 渲染体检是 2026-11-28 新增的，判据在 `docs/maintainer-log.md` 里；
+   改它之前先读那三节，阈值都是拿真实坏源（vvu 17:08）和正常源（0 次宏块错误）标定的

@@ -9,6 +9,15 @@ from .baserender import BaseRender
 from .ffmpeg import RawFFmpegRender
 from os.path import exists, splitext
 from DMR.utils import *
+from DMR.utils.mediahealth import describe as describe_health
+from DMR.utils.mediahealth import is_bad as health_is_bad
+from DMR.utils.mediahealth import probe_decode_errors
+
+# 渲染前体检：解码开头这么多秒 + 中段这么多秒。只取两段是为了控制成本 ——
+# 整段扫一遍要十几分钟，而"明显坏掉"的源在开头几秒就能看出来。
+HEALTH_HEAD_SECONDS = 40
+HEALTH_MID_SECONDS = 30
+HEALTH_TIMEOUT_SECONDS = 180
 
 class DmRender(BaseRender):
     def __init__(self,
@@ -250,6 +259,68 @@ class DmRender(BaseRender):
                 continue
         return tempfile.gettempdir()
 
+    # 体检结果缓存：同一次运行里同一个源可能被渲染两次（弹幕版 / 转码），
+    # 按 (size, mtime) 命中，避免重复解码。字典本身有上限，防止长期运行膨胀。
+    _health_cache = {}
+
+    def _source_health_gate(self, video: str) -> None:
+        """渲染前对源做解码体检，明显坏掉的直接判失败。
+
+        为什么要在这里做（2026-11-28）：坏流（整段宏块无效）和花屏源如果放过去，
+        要花 20 分钟渲染 + 一次上传，用户下载时才发现打不开/花屏。体检只要十几秒。
+        阈值见 ``DMR/utils/mediahealth.py``（正常分段实测 0 次宏块错误，
+        vvu 那条坏流 60 秒内 292 次，中间没有灰区）。
+        """
+        if not self.advanced_render_args.get('source_health_check', True):
+            return
+        try:
+            st = os.stat(video)
+            stamp = (st.st_size, int(st.st_mtime))
+        except OSError:
+            return
+        cached = self._health_cache.get(video)
+        if cached and cached[0] == stamp:
+            ok, detail = cached[1], cached[2]
+        else:
+            ok, detail = self._probe_source_health(video)
+            if len(self._health_cache) > 200:
+                self._health_cache.clear()
+            self._health_cache[video] = (stamp, ok, detail)
+        if not ok:
+            raise RuntimeError(f'源视频解码异常，跳过渲染：{detail}（{video}）')
+
+    def _probe_source_health(self, video: str):
+        head = probe_decode_errors(self.ffmpeg, video, seconds=HEALTH_HEAD_SECONDS,
+                                   timeout=HEALTH_TIMEOUT_SECONDS)
+        if head.get('error'):
+            self.logger.debug(f'源体检未完成（{video}）：{head["error"]}')
+            return True, ''
+        if health_is_bad(head):
+            return False, f'开头 {HEALTH_HEAD_SECONDS} 秒{describe_health(head)}'
+
+        duration = 0.0
+        try:
+            duration = FFprobe.get_media_duration(video) or 0.0
+        except Exception:
+            duration = 0.0
+        if duration > 600:
+            mid = probe_decode_errors(self.ffmpeg, video, seconds=HEALTH_MID_SECONDS,
+                                      timeout=HEALTH_TIMEOUT_SECONDS,
+                                      seek=duration * 0.5)
+            if not mid.get('error') and health_is_bad(mid):
+                return False, f'中段{describe_health(mid)}'
+        # 末尾单独抽一次：断流/重连失败的残片几乎总在分段尾部，
+        # 实测鱼子 11-27 23:47 就是这样 —— 开头和中段都干净，尾部有
+        # "concealing 2550 DC" 的整帧损坏。
+        if duration > HEALTH_HEAD_SECONDS + HEALTH_MID_SECONDS + 60:
+            tail_seek = max(0.0, duration - HEALTH_MID_SECONDS - 10)
+            tail = probe_decode_errors(self.ffmpeg, video, seconds=HEALTH_MID_SECONDS,
+                                       timeout=HEALTH_TIMEOUT_SECONDS,
+                                       seek=tail_seek)
+            if not tail.get('error') and health_is_bad(tail):
+                return False, f'末尾{describe_health(tail)}'
+        return True, ''
+
     def _remove_quietly(self, path: str) -> None:
         if not path:
             return
@@ -283,7 +354,25 @@ class DmRender(BaseRender):
                 w, h = int(w*scale), int(h*scale)
                 scale_args = ['-s', f'{w}x{h}']
         else:
-            scale_args = ['-noautoscale']
+            # ── 显式统一到首帧尺寸（2026-11-28）───────────────────────────
+            # 原来是 ``-noautoscale``，即"不干预，让编码器按源尺寸来"。这只在
+            # **整段尺寸恒定**时成立。抖音流会在中途换清晰度档（实测 24 个分段
+            # 里 3 个有，1088x1920 ↔ 720x1280 ↔ 544x768），于是：
+            #   · libx264 直接崩：Input picture width (1088) is greater than
+            #     stride (768)，整段渲染失败
+            #   · hevc_qsv 不报错，自己猜；猜错就把小图写进大平面的左上角、
+            #     其余保留旧帧 —— 成品就是"画中画/接缝"
+            # 加一个显式 -s 后，所有帧进编码器前先被 swscale 统一，尺寸不再跳。
+            # 代价是每帧一次缩放；源尺寸没变时 swscale 基本是直通，实测 60 秒
+            # 片段渲染耗时无明显变化。探测失败时退回旧行为，避免把竖屏强制
+            # 缩成 1920x1080。
+            w, h = FFprobe.get_resolution(video)
+            if w and h:
+                scale_args = ['-s', f'{w}x{h}']
+            else:
+                self.logger.warning(
+                    f'获取视频 {video} 分辨率失败, 本次不做尺寸统一（沿用 -noautoscale）。')
+                scale_args = ['-noautoscale']
 
         if platform.system().lower() == 'windows':
             danmaku = danmaku.replace("\\", "/").replace(":/", "\\:/")
@@ -332,6 +421,8 @@ class DmRender(BaseRender):
     def render_one(self, video: VideoInfo, output: str, **kwargs):
         if not exists(video.path):
             raise RuntimeError(f'不存在视频文件 {video.path}，跳过渲染.')
+        # 渲染前体检：已经坏掉的源不要再烧 20 分钟渲染 + 一次上传。
+        self._source_health_gate(video.path)
         # 把源时长交给渲染器，供"卡死超时"计算（否则超时会退化成一个固定值，
         # 长分段/软编码降级会被误杀）。必须在每次 render_helper 之前设置：
         # 硬件重试与降级复用同一个 raw_ffmpeg，值会一直有效。

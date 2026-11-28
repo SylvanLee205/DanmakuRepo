@@ -101,6 +101,12 @@ download_args:
       streamlink_quality: ~
       # B站是否强制获取原画流（仅bilibili生效）。True 时优先请求原画，失败再回退
       bili_force_origin: True
+      # 坏流体检：开录 75 秒后解码 45 秒，宏块错误 >= 15 次判定拿到无效流，
+      # 结束本段重连（vvu 11-27 17:08：取流重试"成功"但整段 93.5% 宏块无效）。
+      discard_bad_stream: True
+      # 分辨率守护：录到一半平台换清晰度档时主动结束本段，用新分辨率重新开录。
+      # 同一个 ts 里存在两种 SPS 会让渲染端编码器尺寸错乱（接缝/画中画/编码失败）。
+      segment_on_resolution_change: True
       # ffmpeg取流参数(仅ffmpeg下载引擎生效)
       ffmpeg_stream_args: [ '-rw_timeout','10000000',
                             '-analyzeduration','15000000',
@@ -308,7 +314,11 @@ render_args:
     aencoder_args: [-b:a, 320K]
     # 输出重缩放，会把输出重缩放到指定分辨率，可以设置为'WxH'直接指定输出分辨率，例如'3840x2160'（4K）
     # 也可以指定为当前视频的大小倍数，例如'1.5'，这样1080P视频将会被放大到2880x1620（这个也符合了B站的4K视频标准）
+    # 留空（~）时显式统一到源视频首帧尺寸（不再用 -noautoscale），
+    # 防止源中途换清晰度档导致编码失败或"画中画"。
     output_resize: ~
+    # 渲染前源体检：解码开头 40 秒 + 中段 30 秒，宏块错误超阈值就判失败、不产出成品。
+    source_health_check: True
     # ── 硬件编码失败时的处理（2026-10-18 魔改版新增）──────────────
     # 硬件编码器（*_qsv/_nvenc/_vaapi/_amf）失败时，先用硬件重试，
     # 全部失败才降级到软件编码器。0 = 不重试，直接降级。

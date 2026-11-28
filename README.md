@@ -7,10 +7,11 @@
 > 30 秒了解项目在干什么、现在什么状态、哪些事不能做、出事查哪。
 > 完整历史与全部踩坑在 [`docs/maintainer-log.md`](docs/maintainer-log.md)。
 
-- 实盘规模：**43 个主播**同时监控（抖音为主），已连续运行数月
+- 实盘规模：**46 个主播**同时监控（抖音为主），已连续运行数月
 - 一场直播全程无人工：开播自动录、下播自动渲染、自动上传、24 小时后自动删源
 - 崩溃能自愈：开机自启、跨会话迁移、优雅停止、启动对账、孤儿分段接管
-- 有 **566 个模块级测试**兜底
+- 录制期有病历：坏流、中途换清晰度档会自己切断重录，不让你拿到花屏/接缝成品
+- 有 **670 个模块级测试**兜底
 
 > **第一次用？就三步：**
 > 1. 双击 **`Setup.bat`** —— 装环境（Python 虚拟环境、依赖、ffmpeg、rclone）
@@ -36,7 +37,7 @@
 3. [架构与目录](#三架构与目录)
 4. [从零跑起来](#四从零跑起来)
 5. [日常操作](#五日常操作)
-6. [必须知道的十个坑](#六必须知道的十个坑)
+6. [必须知道的十一个坑](#六必须知道的十一个坑)
 7. [出事了怎么办](#七出事了怎么办)
 8. [运维工具](#八运维工具)
 9. [测试与改动纪律](#九测试与改动纪律)
@@ -55,15 +56,15 @@
 | **`HANDOVER.md`** | **交接入口**：状态快照、架构地图、12 条铁律、坑速查表、待办、命令速查 | 🔴 先读这个 |
 | **`AGENTS.md`** | 给 AI 工具的入口约定（Codex/Cursor/Claude Code 会自动读） | 🔴 AI 先读这个 |
 | `main.py` + `DMR/` | **全部运行时代码**（代码自带逻辑，看这里就够） | 🔴 |
-| `configs/` | 43 个任务配置 + `global.yml`（**不入 git**） | 🔴 运行时读 |
-| `tools/`（52 个） | 运维工具，按用途分组，索引在 `tools/README.md` | 🟡 遇到具体事时用 |
-| `unit_tests/` | 566 个单元测试，改代码后必跑 | 🟡 |
+| `configs/` | 46 个任务配置 + `global.yml`（**不入 git**） | 🔴 运行时读 |
+| `tools/`（58 个） | 运维工具，按用途分组，索引在 `tools/README.md` | 🟡 遇到具体事时用 |
+| `unit_tests/` | 670 个单元测试，改代码后必跑 | 🟡 |
 | `docs/maintainer-log.md` | **完整历史 + 全部踩坑**（按时间，最新在末尾） | 🟡 改代码前翻 |
 | `docs/project_state.md` | 当前设计与取舍 | 🟡 |
-| `docs/archive/`（10 份） | **实测记录 / 事故复盘 / 规范**，有索引 `archive/README.md` | 🟢 需要考古时看 |
+| `docs/archive/`（11 份） | **实测记录 / 事故复盘 / 规范**，有索引 `archive/README.md` | 🟢 需要考古时看 |
 | `docs/排查记录-*.md`、`docs/跨平台.md`、`docs/installation.md`、`docs/usage.md` | 单项专题 | 🟢 按需 |
 | `logs/`、`直播回放/`、`.temp/` | 运行时产物（**不入 git**） | ⚪ 不用管 |
-| `git log`（93 个提交） | **每一处改动的来龙去脉**，`git log --stat` 就是完整变更史 | 🟡 |
+| `git log`（119 个提交） | **每一处改动的来龙去脉**，`git log --stat` 就是完整变更史 | 🟡 |
 
 **已刻意删除的东西**（2026-11-02 / 11-03 两轮清理，git 里都能找回）：
 一次性诊断脚本 96 个、CD2 方案相关 7 个、旧版 README 副本与旧交接文档 13 份。
@@ -97,7 +98,7 @@
 ## 二、它做什么
 
 ```
-43 个主播轮询（默认 60 秒一次）
+46 个主播轮询（默认 60 秒一次）
    ↓ 检测到开播
 ffmpeg 拉流录制 → ts 分段（默认每小时一段）
    ↓ 下播
@@ -120,7 +121,7 @@ ffmpeg 拉流录制 → ts 分段（默认每小时一段）
 | **可观测** | 30 分钟心跳、状态面板、上传前时长校验、失败任务队列 |
 
 **配置哲学**：所有任务配置只写 `url` + `output_dir`，其余全部继承
-`configs/global.yml`。这是 43 个任务能压到 22 行的原因 ——
+`configs/global.yml`。这是 46 个任务能压到 22 行的原因 ——
 **任务文件里没写的键，都会从全局继承**。改全局等于改所有任务。
 
 ---
@@ -131,10 +132,12 @@ ffmpeg 拉流录制 → ts 分段（默认每小时一段）
 Setup.bat                首次安装 / 环境修复（幂等，随时可重跑）
 Start_DMR.bat            启动（守护循环，崩溃自动重拉）
 Restart_DMR.bat          一键重启（优雅停止 + 重新拉起 + 验证）
+Stop_DMR.bat             优雅停止（ffmpeg 写完当前段并改名）
+Start_IdleRestart.bat    等录制全停后自动重启（改完代码又不想截断录制时用）
 Doctor.bat               一键体检
 _env.bat                 所有 bat 共用：解析 Python 解释器 + 补全 PATH
-tools/                   54 个运维工具，默认预览、加 --apply 才动手
-unit_tests/              566 个模块级测试
+tools/                   58 个运维工具，默认预览、加 --apply 才动手
+unit_tests/              670 个模块级测试
 configs/                 DMR-*.yml 任务配置；temp/ 是停用归档区
 logs/                    DMR-*.log 日志 + dmr_state.db 状态库
 直播回放/原视频/<主播>/  源视频 + .ass（上传后按 24h 延迟队列删）
@@ -148,13 +151,16 @@ DMR/
   ├── __init__.py        DanmakuRepo 主类：装配组件、启动对账（reconciler）
   ├── engine.py          插件式引擎：downloader / render / uploader / cleaner 各自线程
   ├── Config/            配置合并（default.yml ← global.yml ← 任务 yml）
-  ├── Downloader/        录制；Danmaku/ 写 .ass，glyphs.py 做字形清洗
+  ├── Downloader/        录制；resguard.py 录制期守护（坏流 / 换清晰度档切段）
+  │   └── Danmaku/       写 .ass，glyphs.py 做字形清洗
   ├── LiveAPI/           各平台取流地址与弹幕连接
   ├── Render/            dmrender.py：ffmpeg 烧字幕，硬件编码失败降级软件
   ├── Uploader/          rclone 上传
   ├── Cleaner/           延迟清理 + 待删清单（logs/pending_clean.json）
   ├── state/             SQLite 状态库 + 启动对账
   ├── utils/toolsmgr.py  外部工具定位（ffmpeg / rclone / biliup，不锁版本）
+  ├── utils/tssps.py     增量解析 TS 里的 H.264 SPS（识别换清晰度档）
+  ├── utils/mediahealth.py 解码错误统计与判据（录制端 / 渲染端共用）
   └── Task/liveevents.py 事件中枢：开播/下播/渲染/上传/清理判定（改动最多）
 ```
 
@@ -318,9 +324,9 @@ DMR-推送全部.bat      推两个仓库（公开脱敏 + 私有完全体）
 
 ---
 
-## 六、必须知道的十个坑
+## 六、必须知道的十一个坑
 
-按"会不会咬人"排序。**前五个都实际造成过事故。**
+按"会不会咬人"排序。**前六个都实际造成过事故。**
 
 **1. 改 `DMR/` 下的代码必须重启才生效。**
 热加载只覆盖 `configs/`，不覆盖代码。踩过三次 —— 改完不重启，以为修好了，
@@ -377,12 +383,24 @@ ffprobe -v error -show_entries format=duration -of csv=p=0 "xxx.mp4"
 它只看退出码就写"GPU 编码会话被其他程序占用"，而实际可能是 libass 字幕帧坏。
 报错要回到 ffmpeg 原始输出看。
 
+**11. 直播流中途会换清晰度档，一个 ts 里能有两种分辨率。**
+抖音在 1088x1920 / 720x1280 / 544x768 之间跳（实测 24 个分段里 3 个有，最高一次
+连降两档）。渲染若用 `-noautoscale`，编码器按**首帧**尺寸初始化：libx264 直接崩
+（`Input picture width (1088) is greater than stride (768)`），hevc_qsv 不报错但会把
+小图写进大平面的左上角、其余留旧帧 —— 成品是合法码流，**ffprobe 怎么查都通过**，
+只有人眼看得出接缝，所以这类问题不会在日志里留下任何痕迹。
+现在两头都堵：渲染统一 `-s 首帧尺寸`，录制端每 10 秒扫 SPS、发现换档就切段重录
+（`segment_on_resolution_change`）。代价是低档那几秒被放大、略糊。
+
 ---
 
 ## 七、出事了怎么办
 
 | 症状 | 大概率原因 | 处理 |
 |---|---|---|
+| 日志出现 `源视频解码异常，跳过渲染` | 源分段坏了（取流拿到无效流），**渲染前体检按设计拦下** | 确认后删掉那个 ts；产物已落 `failed` 不会再重试 |
+| 成品局部有接缝 / 像画中画 | 旧版本渲染 `-noautoscale` 时换档导致编码错位 | 新渲染已统一尺寸，重渲该段即可（源还在的情况下） |
+| 日志反复出现 `清晰度换档 X → Y，换段重录` | 该路流不稳定的正常反应（一次切段只断 1~2 秒） | 一天 1~3 次属正常；某任务过于频繁就关掉它的 `segment_on_resolution_change` |
 | DMR 起不来，日志刷 Traceback | 状态库与配置不一致（刚停用过主播） | `python tools/purge_task_state.py --apply` |
 | 守护循环每 10 秒重拉、日志暴涨 | 同上，崩溃循环 | 先 `DMR-停止.bat`，再 purge_task_state |
 | 某主播渲染反复失败 | 弹幕字符 / 硬件编码器 / 源视频损坏 | 看日志里那条渲染错误后面的 ffmpeg 原始输出 |
@@ -443,6 +461,7 @@ warning，**绝不影响录制**。配置在 `global.yml` 的 `maintenance:` 段
 | `install_boot_task.py` | 注册/注销开机计划任务（运行时生成，不依赖 XML 模板） |
 | `add_room.py` | 读剪贴板链接 → 自动取名 → 写 `configs/`，热加载 |
 | `stop_dmr.py` | **优雅停止**：ffmpeg 收到 `q` 写完当前段并改名，超时才硬杀 |
+| `restart_when_idle.py` | **等录制全停再重启**：无 `[正在录制]` + 无录制 ffmpeg + 连续两轮才动手，然后调 `restart_dmr.py`。`--status` 查状态、`--dry-run` 只看判定（桌面 `Start_IdleRestart.bat`） |
 | `autostart_launch.py` | 登录自启 + 跨会话迁移（窗口跟着人走） |
 | `rename_orphans.py` | 把 `[正在录制]` 孤儿登记进状态库，启动对账自动接管 |
 | `clean_skipped_backlog.py` | 清"命中跳过上传规则却永不清理"的积压源视频 |
@@ -464,7 +483,7 @@ warning，**绝不影响录制**。配置在 `global.yml` 的 `maintenance:` 段
 python -B -m unittest discover -s unit_tests -t .
 ```
 
-**566 个测试，全绿（5 个 expected failure）。**
+**670 个测试，全绿（5 个 expected failure）。**
 
 > 旧版本在找不到 ffmpeg 时会 `input()` 等你回车，无控制台环境下表现为卡死。
 > 2026-11-02 起 `toolsmgr` 里**已无任何 `input()`**：找不到就打印指引 +
@@ -473,7 +492,7 @@ python -B -m unittest discover -s unit_tests -t .
 **改代码前的三条**：
 
 1. 确认你要改的键是不是**从 global.yml 继承**的 —— 任务配置里没写的都会继承。
-   改全局等于改 43 个任务。
+   改全局等于改 46 个任务。
 2. 看 [`docs/TODO.md`](docs/TODO.md) 的未完成项，别重复劳动。
 3. 改完**跑测试**，然后**重启验证** —— 只跑测试不算完，热加载不覆盖代码。
 
@@ -509,8 +528,11 @@ python tools/push_all.py --apply    # 同步 + 提交 + 推送两个仓库
 | 问题 | 影响 | 建议 |
 |---|---|---|
 | **hevc_qsv 硬件编码不稳定** | 长视频（>20 分钟）渲染有概率崩，靠"失败降级 libx265"兜住，但每次白等两轮重试 | **更新 Intel Arc 显卡驱动**（疑与 2026-10-20 蓝屏 0x113 同源） |
-| 源视频损坏帧无检测 | 录制丢包只有渲染时才以 stride 错误爆出来 | 录制完成时统计 concealed errors，超阈值告警 |
-| 渲染前无内容占比预检 | 源视频只录到 31% 时仍会渲染 3 分钟，最后被时长校验拒掉，白烧显卡 | 渲染前用 ffprobe 快速算有效内容占比 |
+| 渲染前无内容占比预检 | 源视频只录到 31% 时仍会渲染 3 分钟，最后被时长校验拒掉，白烧显卡 | 渲染前用 ffprobe 快速算有效内容占比（与已做的"解码体检"是两件事：那个查坏帧，这个查时长占比） |
+
+> **2026-11-28 已修**：源视频损坏帧无检测 → 录制端开录 75 秒体检、渲染前头/中/尾
+> 三段体检，坏源不再走完渲染+上传才被发现。换清晰度档导致"画中画"→ 渲染统一尺寸 +
+> 录制端主动切段。详见 [`docs/maintainer-log.md`](docs/maintainer-log.md) 2026-11-28 三节。
 
 完整清单与已确认缺陷见 [`docs/TODO.md`](docs/TODO.md)。
 
@@ -527,7 +549,7 @@ SmallPeaches/DanmakuRender v5（架构来源：引擎/消息/插件/配置合并
         ├─ 上传层重建：B站（biliup） → rclone + 网盘
         ├─ 新增：SQLite 状态库、启动对账、延迟清理
         ├─ 新增：三层自启、优雅停止、孤儿接管、30+ 运维工具
-        ├─ 新增：566 个模块级测试
+        ├─ 新增：670 个模块级测试
         └─ 改名：DanmakuRender-AutoUp → DanmakuRepo
 ```
 
@@ -545,7 +567,7 @@ SmallPeaches/DanmakuRender v5（架构来源：引擎/消息/插件/配置合并
 | 架构事实、产物语义、关键决策 | [`docs/project_state.md`](docs/project_state.md) |
 | 已完成工作的技术明细（根因/实现/教训） | [`docs/maintainer-log.md`](docs/maintainer-log.md) |
 | 生产事故的完整排查复盘 | [`docs/排查记录-20261102-渲染崩溃三个真凶.md`](docs/排查记录-20261102-渲染崩溃三个真凶.md) |
-| 历史快照、一次性报告、网盘运维专题 | [`docs/archive/`](docs/archive/)（22 篇，目录里 `README.md` 是清单） |
+| 历史快照、一次性报告、网盘运维专题 | [`docs/archive/`](docs/archive/)（11 篇，目录里 `README.md` 是清单） |
 
 ---
 

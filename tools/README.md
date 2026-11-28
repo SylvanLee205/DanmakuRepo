@@ -1,6 +1,6 @@
 # tools 目录索引
 
-52 个脚本。**按用途分组**，不按字母序 —— 找东西时按"我要干什么"翻。
+58 个脚本。**按用途分组**，不按字母序 —— 找东西时按"我要干什么"翻。
 
 约定：**凡是会改文件/删文件的，默认都是预览模式**，加 `--apply` / `--force`
 才真动手。不确定就先裸跑一次看它打算做什么。
@@ -38,6 +38,7 @@
 | `autostart_launch.py` | 登录自启 + 跨会话迁移（窗口跟着人走） |
 | `restart_dmr.py` | **一键重启**：停守护 → 优雅停 DMR → 清残留标志 → explorer 拉起 → 轮询验证（双击 `Restart_DMR.bat`） |
 | `safe_restart_dmr.py` | 旧名字，等价于 `restart_dmr.py`（保留兼容） |
+| `restart_when_idle.py` | **等录制全停再重启**：无 `[正在录制]` + 无录制 ffmpeg + 连续两轮才动手，然后走 `restart_dmr.py` 全套。`--status` 查状态、`--dry-run` 只看判定、`--interval/--confirm` 调节奏；桌面 `Start_IdleRestart.bat` |
 | `gen_restart_notify.py` | 启动成功后发通知（主播列表、CD2 状态、磁盘剩余） |
 
 ## 四、备份与发布

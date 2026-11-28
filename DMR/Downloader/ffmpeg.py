@@ -9,6 +9,7 @@ import logging
 from os.path import *
 
 from DMR.utils import *
+from .resguard import RecordGuard, SegmentSwitch
 
 # 监控线程与主循环共用的行缓冲容量：既限制"待处理行"的积压，也限制"日志尾"的行数。
 # 主循环每次只取一行，若子进程输出速率高于消费速率，无界缓冲会持续膨胀
@@ -56,6 +57,16 @@ class FFmpegDownloader():
         self.ffmpeg_proc = None
         self._init_line_buffer()
         self.stoped = False
+        # 录制期守护（坏流 / 中途换分辨率）。放在 __init__ 而不是 start_helper：
+        # 断流重连会重新走 start_helper，切段计数要跨重连保留（防切段风暴）。
+        self.guard = RecordGuard(
+            taskname=self.taskname,
+            ffmpeg=self.ffmpeg,
+            enable_resolution=self.advanced_video_args.get(
+                'segment_on_resolution_change', True),
+            enable_health=self.advanced_video_args.get(
+                'discard_bad_stream', True),
+        )
     
     @property
     def duration(self):
@@ -237,6 +248,8 @@ class FFmpegDownloader():
                 # 新分段开始写入 —— 立即上报，使中途被杀时该文件有记录
                 if self.inprogress_callback:
                     self.inprogress_callback(fname)
+                # 守护器跟着换游标：分辨率 / 坏流都以"本段"为单位判断
+                self.guard.on_segment(fname)
 
         if 'dropping it' in line or 'Invalid NAL unit size' in line:
             self.logger.debug(self._log())
@@ -267,6 +280,7 @@ class FFmpegDownloader():
         self.start_time = datetime.now().timestamp()
         self._timer_cnt = 1
         self.thisfile = None
+        self.guard.on_segment('')       # 清游标，等 'Opening' 行带来新分段
 
         ffmpeg_low_speed = 0
 
@@ -291,6 +305,16 @@ class FFmpegDownloader():
                 time.sleep(1)
             
             ffmpeg_low_speed = self._handle_line(line, ffmpeg_low_speed)
+
+            # 录制期守护：坏流 / 中途换清晰度档。发现就结束本段（抛异常交给上层
+            # 重连，而不是继续往一个注定要作废的文件里写）。内部自带 10 秒节流。
+            _guard_reason = self.guard.poll()
+            if _guard_reason:
+                if self.guard.last_kind == 'resolution':
+                    # 换档是正常现象（平台调清晰度），用子类让上层别报成"出错"
+                    raise SegmentSwitch(_guard_reason)
+                self.logger.warning(_guard_reason)
+                raise RuntimeError(_guard_reason)
 
             if self.start_time is not None and self.duration > self._timer_cnt*15:
                 # 15 秒窗口内一条输出都没有才会重试；只要有输出（哪怕只是
