@@ -366,14 +366,29 @@ class StreamDownloadTask():
 
         min_video_size = self.advanced_video_args.get('min_video_size')
         min_video_duration = self.advanced_video_args.get('min_video_duration')
-        if (min_video_size and video_info.size < min_video_size *1024*1024) \
-            or (min_video_duration and video_info.duration < min_video_duration):
+        # ⚠️ 2026-11-29：size/duration 可能是 None（容器没写时长、探测失败），
+        #    原来直接比大小会 TypeError，整个录制线程被打断。
+        _size = video_info.size or 0
+        _dur = video_info.duration or 0
+        _too_small = bool(min_video_size and _size < float(min_video_size) * 1024 * 1024)
+        _too_short = bool(min_video_duration and _dur < float(min_video_duration))
+        if _too_small or _too_short:
             self.logger.info(f'视频 {video_info.path} 过小, 设置 {min_video_size}MB {min_video_duration}s,'
-                             f'实际 {video_info.size/1024/1024:.2f}MB {video_info.duration}s')
+                             f'实际 {_size/1024/1024:.2f}MB {_dur}s')
             if exists(video_info.path):
                 os.remove(video_info.path)
             if video_info.dm_file_id and exists(video_info.dm_file_id):
                 os.remove(video_info.dm_file_id)
+            # 文件已经删了，状态库里那条"进行中"记录必须一起清掉：
+            # 留着它会指向一个不存在的文件，重启对账时被转成 interrupted/missing，
+            # 每轮都刷一条告警，而且它还占着这个 segment_id。
+            # （segment_id 这里**不推进**：下一段仍复用同一序号。）
+            if self.state_repo is not None:
+                try:
+                    self.state_repo.delete_artifact(make_artifact_key(
+                        self.sess_id, ArtifactKind.SOURCE, video_info.segment_id))
+                except Exception as e:                           # noqa: BLE001
+                    self.logger.debug(f'清理过小分段的记录失败：{e}')
             self.segment_start_time = datetime.now()
             return
 
@@ -596,6 +611,28 @@ class StreamDownloadTask():
         except Exception:
             return '稍后重连'
 
+    def _onair(self):
+        """``Onair()`` 的三态包装：True 在播 / False 确认下播 / None 查询失败。
+
+        ⚠️ 2026-11-29：``LiveAPI.Onair()`` 在接口超时/风控时返回 **None**，
+        而调用点写的是 ``if not self.liveapi.Onair()`` —— None 与 False 被当成
+        同一件事：直接清零 restart_cnt（跳过退避）、持续累计 stop_waited，
+        到点就宣布「直播已结束」并换 sess_id 切场次。抖音返回空 data 时
+        （``resp['data'][0]`` 抛 IndexError）一分钟能踩好几次。
+        这里重试一次，仍失败返回 None，由调用方按「状态未知」处理。
+        """
+        for attempt in range(2):
+            try:
+                value = self.liveapi.Onair()
+            except Exception as e:                               # noqa: BLE001
+                self.logger.debug(f'{self.taskname}: Onair 查询抛异常：{e}')
+                value = None
+            if value is not None:
+                return bool(value)
+            if attempt == 0:
+                time.sleep(2)
+        return None
+
     def start_helper(self):
         self.loop = True
         stop_waited = 0  # 已经等待的时间（下播但是还没停止）
@@ -603,8 +640,16 @@ class StreamDownloadTask():
         live_end = False
         restart_cnt = 0     # 出错重启次数
         restart_interval = self.advanced_video_args.get('restart_interval', (0, 10, 60))  # 重启间隔时间
+        # ⚠️ 2026-11-29：原来只认"单个数字"，元组/列表一律被硬编码成 (0, 10, 60)。
+        #    文档里写的是 (最小, 步长, 最大)，用户照文档配了也不生效。
         if isinstance(restart_interval, (int, float)):
             restart_interval_min = restart_interval_step = restart_interval_max = restart_interval
+        elif isinstance(restart_interval, (list, tuple)) and len(restart_interval) == 3:
+            try:
+                restart_interval_min, restart_interval_step, restart_interval_max = (
+                    float(x) for x in restart_interval)
+            except (TypeError, ValueError):
+                restart_interval_min, restart_interval_step, restart_interval_max = 0, 10, 60
         else:
             restart_interval_min, restart_interval_step, restart_interval_max = 0, 10, 60
         start_check_interval = self.advanced_video_args.get('start_check_interval', 60)  # 开播检测时间
@@ -612,15 +657,26 @@ class StreamDownloadTask():
         
         self.sess_id = uuid(8)
         self.segment_id = 1
-        if not self.liveapi.Onair():
+        _oa = self._onair()
+        if _oa is False:
             self._pipeSend('liveend', '直播已结束', )
             live_end = True
+            time.sleep(start_check_interval)
+        elif _oa is None:
+            # 状态未知时**不宣布下播**（否则启动瞬间的接口抖动会被记成一场空场次）
+            self.logger.warning(f'{self.taskname}: 开播状态查询失败，稍后重试。')
             time.sleep(start_check_interval)
 
         _attempt_started = 0.0      # 本轮尝试的开始时间（用于智能退避）
         _disk_warned = False        # 磁盘告急的提示是否已经打过（避免刷屏）
         while self.loop:
-            if not self.liveapi.Onair():
+            _oa = self._onair()
+            if _oa is None:
+                # 查询失败 ≠ 下播：不重置退避、不累计 stop_waited、不切场次，
+                # 只是等下一轮再问。真正的下播下一轮就会确认（False）。
+                time.sleep(start_check_interval if live_end else stop_check_interval)
+                continue
+            if not _oa:
                 restart_cnt = 0
                 if live_end:
                     time.sleep(start_check_interval)
@@ -662,7 +718,9 @@ class StreamDownloadTask():
                 _attempt_started = time.time()
                 self.start_once()
                 _attempt_secs = time.time() - _attempt_started
-                if self.liveapi.Onair():
+                # 「不是 False」= 确认在播或状态未知。状态未知时也按"异常退出"
+                # 走上报/重连：刚录过说明流是活的，静默吞掉反而丢一场。
+                if self._onair() is not False:
                     raise RuntimeError(f'{self.taskname} 录制异常退出.')
             except KeyboardInterrupt:
                 self.stop()
@@ -670,7 +728,7 @@ class StreamDownloadTask():
             except Exception as e:
                 _attempt_secs = (time.time() - _attempt_started
                                  if _attempt_started else 0)
-                if self.liveapi.Onair():
+                if self._onair() is not False:
                     # ── 主动切段不算故障（2026-11-28）────────────────────
                     # 清晰度换档时守护会结束本段重录。原来它和真故障走同一条
                     # 上报路径，PROGRESS 里显示成"录制过程出错"，日志里还打

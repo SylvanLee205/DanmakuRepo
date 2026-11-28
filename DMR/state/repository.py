@@ -40,6 +40,10 @@ from .schema import apply_schema
 
 logger = logging.getLogger(__name__)
 
+#: 哨兵：区分「调用方没传这个参数」与「调用方显式传了 None 想清空」。
+#: 目前只有 ``set_artifact_path(part_path=...)`` 需要（见该方法文档）。
+_UNSET = object()
+
 __all__ = [
     "SessionRecord",
     "ArtifactRecord",
@@ -530,18 +534,26 @@ class StateRepository:
         artifact_id: str,
         *,
         path: str | None = None,
-        part_path: str | None = None,
+        part_path: str | None = _UNSET,
         danmaku_path: str | None = None,
         size: int | None = None,
         duration: float | None = None,
         resolution=None,
     ) -> None:
-        """更新产物的文件位置等信息（可选参数沿用旧值，``part_path`` 总是覆盖）。"""
+        """更新产物的文件位置等信息（可选参数沿用旧值）。
+
+        ``part_path`` 的语义（2026-11-29 修）：
+          * **不传** → 沿用旧值（原来无条件写 None，于是 ``_sync_artifact`` 里
+            每次「只更新弹幕路径」或「只更新正式路径」都会把 ``part_path`` 清掉，
+            中断恢复时就找不到 .part 中间文件了）；
+          * 显式传 ``None`` → 清空（转正之后就是要清，测试也依赖这个语义）。
+        """
         with self._lock:
             existing = self._raw_payload(artifact_id)
             updates = {
                 "path": path if path is not None else existing.get("path"),
-                "part_path": part_path,
+                "part_path": (existing.get("part_path") if part_path is _UNSET
+                              else part_path),
                 "danmaku_path": (danmaku_path if danmaku_path is not None
                                  else existing.get("danmaku_path")),
                 "size": size if size is not None else existing.get("size"),

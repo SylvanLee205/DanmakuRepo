@@ -8,6 +8,81 @@
 
 ---
 
+## 审查修复批次：状态对账、录制守护与工具脚本（2026-11-29）
+
+一轮全仓只读复审提出约 20 条问题，逐条回源码核验后**确认并修复 19 条**、
+**判定误报 3 条**。全部改动通过 684 个单元测试与 `doctor` / 静态检查。
+
+**最要紧的三条（都会造成实际损失）**
+
+1. **残缺弹幕版在重启间来回翻**：渲染被杀后留下的半截 mp4（<30MB）被判
+   `FAILED`，同一轮里又被"磁盘上有文件"改回 `RENDERED`，下次重启再翻回来 ——
+   永远走不到重新渲染，日志每轮重复。现在库里是 `FAILED` 就保持 `FAILED`
+   （文件按你的要求留着，等人处理），已上传（`UPLOADED`）的也不会因为
+   24 小时待删清单里查不到而被打回重传。
+2. **接口超时被当成"已下播"**：`Onair()` 在风控/超时时返回 `None`，原代码
+   `if not Onair()` 把它当确认下播 —— 清零重试计数、累计下播等待，到点就把
+   一场直播切成两场。现在三态区分：`True` 在播 / `False` 确认下播 /
+   `None` 状态未知（等下一轮，不切场次）。
+3. **跑一次导入检查可能删掉线上源视频**：`tools/check_imports.py` 会实例化
+   Cleaner 做"真实清理测试"，而 Cleaner 构造时会把 `logs/pending_clean.json`
+   里到期的条目重新提交删除。现在构造支持 `rearm_pending=False`，该脚本已改用。
+
+**录制侧**
+
+- 坏流体检（解码 45 秒）移到后台线程：原来同步阻塞主循环，期间不消费 ffmpeg
+  输出，15 秒无输出判定可能误伤；现在 `poll()` 只查结果。
+- 开录 300 秒内检测到的换档原来被"暂不切段"直接吞掉（SPS 已去重，过了 300 秒
+  也不会再报）。现在挂起，录满 5 分钟立刻切。
+- `restart_interval` 配成 `[最小, 步长, 最大]` 时不再被硬编码覆盖成 `(0,10,60)`。
+- 行缓冲加锁，`_log_lines.remove()`（O(n) 且值重复时删错行）改成 `popleft()`。
+- TS 解析支持失步重对齐、剥离 H.264 防竞争字节（`00 00 03`）。
+- `min_video_size` 丢弃过小分段时，同时删掉状态库里那条"进行中"记录
+  （原来会留下指向已删文件的残留）。
+
+**状态库与对账**
+
+- `dm_video` 的 `UPLOADING` 降级到 `RENDERED`（而不是 `RECORDED`）：
+  后者会豁免磁盘校验，无 moov 的残缺成品永远查不出来。
+- `set_artifact_path()` 不传 `part_path` 时沿用旧值（显式传 `None` 才清空）——
+  原来每次同步弹幕路径都会把 `.part` 记录抹掉。
+- 重试映射（`retry_requests.json`）写盘改为「加锁 + 与磁盘合并 + 记录删除项」：
+  45 个任务共用一份文件，原来谁后写谁覆盖。顺带修掉一个死代码 ——
+  初始化成空 dict 导致**从未从磁盘读回**，"跨重启认领重试"其实没生效。
+- `onRenderEnd` 的分组找不到时也先做一次重试认领（原来提前 return，兜底永远走不到）。
+- `encode_video_info(str)` 返回可 JSON 化的 dict（原来返回带 `datetime` 的 dict，
+  调用方 `json.dumps` 直接 TypeError）。
+- 清理前检查槽位 `wait` 是否为空（还有未完成子任务时不删源）。
+
+**工具与配置**
+
+- `audit_cloud.py` 用**脱敏后**的云端目录名查清单（`鱼子🔅` → `鱼子`），
+  含 emoji 的主播不再被判成"云端没有文件"跳过。
+- `clean_sources.py` 的 `.ass` 现在能对上状态库（用同名视频路径回查），
+  不再永远"状态库无该分段的记录"。
+- `Push_All.bat` 改回 CRLF（原来纯 LF，违反批处理铁律）。
+- `DMR-蓝羊羊不懒.yml` 修正缩进：`dm_template` / `advanced_dm_args` 原来挂在
+  `dm_filter` 下面，导致"隐藏用户名前缀"和 `dm_auto_restart: 300` 从未生效。
+- `source_health_check` 现在真的能关：它写在 `render_args.dmrender` 顶层，
+  会落进 `**kwargs` 而不是 `advanced_render_args`，开关一直是默认值 True。
+- `default.yml` 的 `upload_args.custom` 去掉重复的 `realtime`，
+  把被写进注释行尾的 `retry: 3` 恢复正常键。
+- 抖音 `Onair` 不再重复传 `web_rid` 参数；`stream_type` 恢复可配置（原来写死 flv）。
+- B 站上传 `submit()` 处理 `code=10010` 时不再裸 `raise`（必报
+  "No active exception to reraise"）。
+
+**判定为误报（未改）**
+
+- `source_health_check` 不是"层级写错导致读不到"，而是它压根不在
+  `advanced_render_args` 里（见上，已按真实原因修）。
+- `_is_valid()` 的 `-1` 时长：`_probe_size_duration` 已把异常收敛成 `None`，
+  且生产配置是 `on_interrupted_file: keep` / `on_unusable_file: skip`，
+  不存在"探测失败就删文件"的路径。
+- 坏流分段仍会登记并派发渲染：这是**有意为之**的双保险 —— 文件留在磁盘可人工
+  核对，渲染端的源体检会再拦一次。现在日志会明说"本段已判定为坏流，仍登记"。
+
+---
+
 ## 录制质量守护：整段花屏与局部"画中画"（2026-11-28，未发布）
 
 **背景**：成片里出现过两种画面事故，成因完全不同 ——

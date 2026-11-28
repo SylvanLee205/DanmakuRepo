@@ -147,9 +147,14 @@ def encode_video_info(video_info: Any) -> dict[str, Any] | None:
     if video_info is None:
         return None
     if isinstance(video_info, str):
-        # 已经是 JSON 字符串（例如从旧载荷读回）
-        return decode_video_info(video_info)
-    if isinstance(video_info, Mapping):
+        # 已经是 JSON 字符串（例如从旧载荷读回）：先解成 dict，再走下面统一的
+        # JSON 归一化。原来这里直接 ``return decode_video_info(...)``，而那个函数
+        # 会把时间字段还原成 datetime —— 返回值就不是"可 JSON 化的 dict"了，
+        # 调用方（``encode_payload`` → ``json.dumps`` 无 default）会直接 TypeError。
+        raw = decode_video_info(video_info)
+        if raw is None:
+            return None
+    elif isinstance(video_info, Mapping):
         raw = dict(video_info)
     elif hasattr(video_info, "__dict__"):
         # 非 Mapping 的对象（如 SimpleNamespace / 自定义信息类）

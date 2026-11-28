@@ -154,7 +154,10 @@ def real_clean_test():
         send_q, recv_q = _q.Queue(), _q.Queue()
         lg = logging.getLogger('test_cleaner')
         lg.addHandler(logging.NullHandler())
-        cl = Cleaner(pipe=(send_q, recv_q))
+        # ⚠️ 必须 rearm_pending=False：Cleaner 构造时会把 logs/pending_clean.json
+        #    里**已到期**的条目重新提交删除作业 —— 那删的是线上真正的源视频。
+        #    这个脚本自称"只读检查"，跑一次就删几 GB 是不可接受的副作用。
+        cl = Cleaner(pipe=(send_q, recv_q), rearm_pending=False)
 
         # 用 FileInfo 包一下，模拟真实的清理任务
         from DMR.utils import FileInfo

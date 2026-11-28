@@ -2072,3 +2072,103 @@ SPS 的裁剪标志会偶尔变：`pic_width_in_mbs=68` 带裁剪算出 1080，�
 - 文档在这一轮统一对齐到 11-29：HANDOVER 快照与待办、README 数字与两条新坑
   （换清晰度档 / 局部画中画）、project_state 新增 8.0.6 记录设计取舍、
   TODO 的 H2 标已修并补 H3、CHANGELOG 增一节面向使用者的行为变化。
+
+---
+
+# 2026-11-29 凌晨 · 全仓复审的 19 条修复
+
+一轮全仓只读复审（核心引擎 / 状态库 / 下载弹幕 / 渲染上传 / 工具脚本 / 配置 / 生产日志）
+提了约 20 条。**逐条回源码复核**后确认 19 条、判误报 3 条（见 `project_state.md` 8.0.7）。
+这里只记三条"不修就会持续造成损失"的，以及两条属设计取舍的。
+
+## 1. 残缺弹幕版在重启之间来回翻（最贵的那个）
+
+**现象**：日志每轮重启都出现同一条 `产物 xxx 不满足恢复条件（文件仅 1.2MB，低于 30MB
+阈值），已标记为 failed`，但状态显示它在 `RENDERED` 和 `FAILED` 之间跳。
+
+**链路**（`liveevents.resume_recovered` → `_handle_unusable` → `_dispatch_pending_renders`）：
+
+1. dm_video 是半截 mp4（<30MB）→ `_handle_unusable` 落库 `FAILED`，
+   内存槽位却被标成 `'skipped'`（两处名字不一致）；
+2. 紧接着处理同一分组的 src_video → `_dispatch_pending_renders` 的跳过名单里
+   只有 `'failed'`，没有 `'skipped'` → 认为"还没渲染"；
+3. 走到"成品已在磁盘"分支 → `_settle_existing_product` 只看库里是不是 `SKIPPED`，
+   其余一律按待删清单反推 → `FAILED` 被改写成 `RENDERED`；
+4. 下次重启：`RENDERED` 在可恢复状态里 → 回到第 1 步。
+
+**修法**（三层，缺一不可）：
+
+- `_handle_unusable` 的内存状态改成 `'failed'`（与库一致）；
+- 派发跳过名单补 `'skipped'`；
+- `_settle_existing_product` 以**库状态优先**：`UPLOADED` 保持、`FAILED` 保持，
+  只有"无记录"才按磁盘 + 待删清单推断。
+
+同一处还修了一个同类问题：`dm_video` 的 `UPLOADING` 原来降级到 `RECORDED`，
+而 `RECORDED` 对 dm_video 是**豁免磁盘校验**的（正常状态是"还没渲染、文件本不存在"），
+于是无 moov 的半截成品永远查不出来。改成 `RENDERED`（文件在、只差上传），
+非 dm_video 仍回 `RECORDED`（B 站语义：单个文件传一半要整份重传）。
+
+## 2. `Onair()` 返回 None 被当成"已下播"
+
+`LiveAPI.Onair()` 的异常分支 `logger.debug(e)` 后**没有 return 值** → `None`。
+调用点写的是 `if not self.liveapi.Onair():`，于是接口超时/风控与"确认下播"走了同一条路：
+`restart_cnt = 0`（跳过退避）、`stop_waited` 继续累加，超过 `stop_wait_time` 就
+`_on_live_end()` + 换 `sess_id` —— 一场直播被切成两场，产物分组、上传分组全断。
+抖音在 `resp['data'][0]` 抛 IndexError 时一分钟能踩好几次。
+
+**修法**：`_onair()` 三态包装（True/False/None），失败重试一次；`None` 时
+不切场次、不重置退避，只等下一轮。两个"刚录完判断是否还在播"的位置把 `None`
+当"仍在播"处理（刚录过说明流是活的，静默吞掉反而丢一场）。
+
+## 3. `check_imports.py` 会触发真实清理
+
+`Cleaner.__init__` 里有 `self._rearm_pending()`：把 `logs/pending_clean.json` 里
+**已到期**的条目重新提交删除作业。而 `check_imports.py` 的第三层"真实清理测试"
+会 `Cleaner(pipe=...)` 造一个实例 —— 跑一次导入检查就可能删掉线上的源视频。
+
+**修法**：`Cleaner(pipe, rearm_pending=False)`，该脚本显式传 False。
+构造期带写副作用本身是设计缺陷，恢复待删清单应该是一个显式选择。
+
+## 4. 体检改异步：一个自己制造的误伤源
+
+`probe_decode_errors` 同步解码 45 秒（超时 180 秒），期间 `ffmpeg.py` 主循环
+一条输出都不消费。而"15 秒无输出 → 判定管道故障 → 重连断段"靠的是主循环里的
+`_check_window_alive`：阻塞结束后 `_lines` 积压、`duration` 一口气跳 45 秒，
+`_timer_cnt` 却只加 1 —— 窗口判定被推到很不利的位置。虽然实测没真触发（ffmpeg
+的进度行仍在涨 `_received_lines`），但这是"机器一忙就断段"的结构性隐患。
+
+改为后台线程：`poll()` 只查 `_health_result`，线程按捕获的路径写结论（换段后丢弃）。
+代价是结论最多晚 10 秒（轮询间隔），收益是主循环永远不阻塞。
+
+## 5. 300 秒内的换档被"丢弃"而不是"推迟"
+
+`SpsReader` 按尺寸去重，`_sizes` 记过就不再上报。原实现在段长 <300 秒时
+`return ''`（日志写"暂不切段"），但这个变化已经进过 `_sizes` —— 过了 300 秒也
+不会再报，这一段最终仍是"一个文件两种分辨率"，正是 11-28 要防的事故。
+
+改为 `_deferred_size` 挂起 + 到点立刻切。新增用例
+`test_short_segment_switch_is_deferred_not_lost` 锁住这个契约。
+
+## 顺带（低风险但会咬人）
+
+- `set_artifact_path(part_path=...)` 改成哨兵默认值：不传沿用旧值、显式 `None` 才清空。
+  `_sync_artifact` 每次同步弹幕路径都会把 `.part` 记录抹掉。
+- 重试映射（`.temp/retry_requests.json`）写盘：加进程级锁 + 与磁盘合并 + 记录删除项。
+  45 个任务共用一份文件，原来谁后写谁覆盖。**顺带发现它其实从未从磁盘读回过** ——
+  `__init__` 里初始化成 `{}`，`_retriable_map()` 的 `if m is None` 永远不成立，
+  "跨重启认领重试"是死代码。
+- `tools/audit_cloud.py` 用脱敏后的目录名查云端（`鱼子🔅` → `鱼子`），含 emoji 的主播
+  不再被判成"云端没有文件"跳过 —— 恰恰是曾经丢过 0.83GB 的那几个。
+- `DMR-蓝羊羊不懒.yml` 的 `dm_template` / `advanced_dm_args` 缩进多了 2 格，
+  实际挂进了 `dm_filter`，导致"隐藏用户名前缀"和 `dm_auto_restart: 300` 从未生效。
+  `audit_configs.py` 只查值不查层级，这类错误只能靠人眼看（后续可加一条：
+  顶层键必须属于已知键集合）。
+- `Push_All.bat` 是纯 LF（`crlf=0, bare_lf=40`），违反铁律 5。已改 CRLF。
+
+## 验证
+
+- `unittest discover`：**684 passed**（新增 14 个用例：状态优先、异步体检、换档挂起、
+  TS 重对齐、防竞争字节、part_path 保留、payload 可序列化、重试映射跨实例合并、
+  Onair 三态、过小分段清记录）
+- `check_undefined_names` / `check_critical_names` / `audit_configs` / `doctor`：全过
+- 01:45 空闲重启加载 `@7677ba4`；启动对账 `净化 0 / 中断 0 / 缺失 0 / 待恢复 0 / 错误 0`

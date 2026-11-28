@@ -8,6 +8,7 @@ if logging.getLevelName(PROGRESS) != 'PROGRESS':
 import copy
 import json
 import os
+import threading
 import time
 from .baseevents import BaseEvents
 from ..state import (
@@ -28,6 +29,34 @@ from ..paths import DM_MARK, TEMP, danmaku_dir_for
 #:    于是 2026-11-16 做的兜底认领等于白写：重试成功、状态仍停在 failed、
 #:    成品不上传、源文件永不清理。落盘后跨重启也能认回来。
 _RETRY_JOURNAL = os.path.join(TEMP, 'retry_requests.json')
+
+#: 重试映射的**进程级**互斥锁（2026-11-29）。
+#: 每个主播一个 LiveEvents 实例（当前 45 个），各自在内存里缓存一份映射，
+#: 却往同一个文件整份覆写 —— 谁后写谁赢，别的任务刚记下的条目直接消失。
+#: 因此所有读-改-写都必须串行，并且以**磁盘内容**为基准合并。
+_RETRY_JOURNAL_LOCK = threading.Lock()
+
+
+class _RetryMap(dict):
+    """重试映射的内存副本，额外记住「本实例删掉过哪些 key」。
+
+    为什么需要：``_save_retriable`` 为了不覆盖别的任务写入的条目，要先把磁盘
+    内容读回来合并；可合并会把本实例**刚删掉**的条目又复活（重试认领后
+    永远删不干净）。删过的 key 记在这里，合并时统一剔除。
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.removed = set()
+
+    def pop(self, key, *default):
+        value = super().pop(key, *default)
+        self.removed.add(str(key))
+        return value
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self.removed.add(str(key))
 
 #: 内存状态槽位（``state_dict`` 的 ``vtype``）到持久化产物种类的映射。
 #: 槽位名沿用 ``VideoInfo.dtype`` 的历史命名，产物种类则是持久化层的枚举。
@@ -86,7 +115,10 @@ class LiveEvents(BaseEvents):
         #: 摘掉了 —— 重试成功后 onRenderEnd/onUploadEnd 在 wait 里找不到人，
         #: 状态永远停在 failed，也不会触发后续上传/清理（渲染重试成功但成品
         #: 永不上传，DB 永远 failed）。这里留一份映射供结果回调兜底认领。
-        self._retriable_requests: dict = {}
+        # ⚠️ 2026-11-29：这里必须是 None（延迟加载）。原来初始化成空 dict，
+        #    于是 ``_retriable_map()`` 永远走不到 ``_load_retriable()`` ——
+        #    落盘的映射从来没被读回来过，"跨重启仍能认领重试"等于没实现。
+        self._retriable_requests: dict = None
         #: 映射落盘位置（测试可注入到临时目录，避免写生产 .temp）
         self._retry_journal = _RETRY_JOURNAL
 
@@ -331,8 +363,12 @@ class LiveEvents(BaseEvents):
             if video is None or not getattr(video, 'path', None):
                 continue
             # 已经在流程中或已完成的槽位不重复派
+            # ⚠️ 2026-11-29：补上 'skipped'。DB 里的 SKIPPED（按规则跳过/被判不可用）
+            #    恢复到内存里就是 'skipped'，不拦的话会绕过 _settle_existing_product
+            #    的既有状态判断，把跳过品重新派发渲染。
             if dv.get('status') in ('rendering', 'ready', 'uploading',
-                                    'uploaded', 'upload_skipped', 'failed'):
+                                    'uploaded', 'upload_skipped', 'failed',
+                                    'skipped'):
                 continue
             if dv.get('wait'):
                 continue
@@ -513,13 +549,29 @@ class LiveEvents(BaseEvents):
         except Exception as e:                                   # noqa: BLE001
             self.logger.debug(f'读取产物 {seg_no} 既有状态失败：{e}')
         was_skipped = existing_state == str(ArtifactState.SKIPPED)
-        if was_skipped:
+        # ⚠️ 2026-11-29：库里已经是 UPLOADED 的成品，不能再按"待删清单里有没有"
+        #    反推。待删清单是 24h 延迟队列，清理完就没了；文件被移到别处/手工清过
+        #    都会让它查不到。原来只认 SKIPPED、其余一律重判，于是：
+        #      dm_video 已 UPLOADED、src 仍 RECORDED（源已被删）→ 被写回 RENDERED
+        #      → 下轮 resume 重新渲染 + 重新上传 GB 级文件。
+        #    库里的 UPLOADED 是"确实传过"的持久证据，优先级高于待删清单。
+        was_uploaded = existing_state == str(ArtifactState.UPLOADED)
+        # FAILED 是终态，且弹幕版按用户要求**永不删除**（坏文件会留在原地）。
+        # 这里若按"磁盘上有文件"把它改回 RENDERED，就会出现每次重启
+        # FAILED →（派发）→ RENDERED →（恢复时又太小）→ FAILED 的来回翻，
+        # 而且永远走不到重新渲染。保持 FAILED，等人工处理。
+        was_failed = existing_state == str(ArtifactState.FAILED)
+        if was_skipped or was_failed:
             uploaded = False
+        if was_uploaded:
+            uploaded = True
         file_info = self._product_video_info(output, source_video) \
             if vtype == 'dm_video' else output
         if slot is not None:
             if was_skipped:
                 slot['status'] = 'upload_skipped'
+            elif was_failed:
+                slot['status'] = 'failed'
             else:
                 slot['status'] = 'uploaded' if uploaded else 'ready'
             slot['file'] = file_info
@@ -529,6 +581,11 @@ class LiveEvents(BaseEvents):
             self.logger.info(
                 f'状态已对齐：{os.path.basename(output)} 早前按跳过上传规则处理'
                 f'（从未上传），保持 skipped。')
+            return
+        if was_failed:
+            self.logger.info(
+                f'状态已对齐：{os.path.basename(output)} 早前判定失败，'
+                f'保持 failed（不自动重试，文件保留）。')
             return
         self._sync_artifact(
             group_id, vtype, seg_no, path=output,
@@ -783,7 +840,7 @@ class LiveEvents(BaseEvents):
         """
         m = getattr(self, '_retriable_requests', None)
         if m is None:
-            m = self._retriable_requests = self._load_retriable()
+            m = self._retriable_requests = _RetryMap(self._load_retriable())
         return m
 
     def _load_retriable(self) -> dict:
@@ -805,20 +862,95 @@ class LiveEvents(BaseEvents):
         return out
 
     def _save_retriable(self) -> None:
-        """把映射原子写回磁盘（tmp + replace，避免断电留半截 JSON）。"""
+        """把映射原子写回磁盘（tmp + replace，避免断电留半截 JSON）。
+
+        2026-11-29：写之前**先把磁盘上的内容读回来合并**。45 个任务各持一份
+        内存映射、共用同一个文件，原来谁后写谁把别人的条目整份覆盖掉
+        （实测重试成功却认领不到，正是这类丢条目的后果）。合并时以内存为准，
+        再按插入顺序保留最近 500 条。
+        """
         path = getattr(self, '_retry_journal', _RETRY_JOURNAL)
-        data = {str(k): list(v) for k, v in self._retriable_map().items()}
         try:
-            d = os.path.dirname(path)
-            if d:
-                os.makedirs(d, exist_ok=True)
-            tmp = f'{path}.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, path)
+            with _RETRY_JOURNAL_LOCK:
+                merged = self._load_retriable()          # 磁盘（其它任务写入的）
+                merged.update(self._retriable_map())     # 本实例最新
+                # 本实例删掉过的条目不能再从磁盘合并回来（重试认领后必须消失）
+                _mem = self._retriable_map()
+                for _k in getattr(_mem, 'removed', ()):  # noqa: SLF001
+                    merged.pop(str(_k), None)
+                if len(merged) > 500:
+                    for _k in list(merged)[:len(merged) - 500]:
+                        merged.pop(_k, None)
+                data = {str(k): list(v) for k, v in merged.items()}
+                d = os.path.dirname(path)
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                tmp = f'{path}.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, path)
+                # 已经落盘，删过的 key 不用再记（下次合并不会复活它们）
+                if hasattr(_mem, 'removed'):
+                    _mem.removed.clear()
         except Exception as e:                                   # noqa: BLE001
             # 落盘失败不影响内存兜底（同一次运行内重试仍能认领）
             self.logger.debug(f'写重试映射 {path} 失败：{e}')
+
+    def _pop_retriable(self, request_id):
+        """从**磁盘**上摘掉一条映射并返回它（认领用）。
+
+        不能只 ``_retriable_map().pop() + _save_retriable()``：``_save_retriable``
+        会把磁盘内容合并回来，刚摘掉的那条又被自己写回去了（永远认领不完）。
+        """
+        if request_id is None:
+            return None
+        path = getattr(self, '_retry_journal', _RETRY_JOURNAL)
+        self._retriable_map().pop(request_id, None)   # 先同步内存
+        with _RETRY_JOURNAL_LOCK:
+            data = self._load_retriable()
+            adopted = data.pop(request_id, None)
+            if adopted is None:
+                return None
+            try:
+                d = os.path.dirname(path)
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                tmp = f'{path}.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump({str(k): list(v) for k, v in data.items()},
+                              f, ensure_ascii=False)
+                os.replace(tmp, path)
+            except Exception as e:                               # noqa: BLE001
+                self.logger.debug(f'写重试映射 {path} 失败：{e}')
+        return adopted
+
+    def _adopt_retry(self, request_id, video) -> bool:
+        """重试成功后的兜底认领：把失败时记下的槽位从 failed 改回 ready。
+
+        返回是否认领成功。映射里的 ``_gid`` 是失败当时的 group_id，
+        **不依赖** 渲染结果里的 ``video.group_id`` —— 分组已被回收时也能修。
+        """
+        adopted = self._pop_retriable(request_id)
+        if not adopted:
+            return False
+        try:
+            _gid, _vtype, _idx = adopted
+            _idx = int(_idx)
+            _states = self.state_dict.get(_gid) or []
+            if 0 <= _idx < len(_states) and _vtype in _states[_idx]:
+                slot = _states[_idx][_vtype]
+                slot['wait'] = []
+                slot['status'] = 'ready'
+                slot['file'] = video
+                self.logger.info(
+                    f'{self.name}: 重试成功，{_vtype} 状态由 failed 修正为 ready'
+                    f'（{getattr(video, "path", "?")}）')
+                self._sync_artifact(_gid, _vtype, self._seg_no(_gid, _vtype, _idx),
+                                    path=video, state=ArtifactState.RENDERED)
+                return True
+        except Exception as e:                                   # noqa: BLE001
+            self.logger.debug(f'认领重试结果失败：{e}')
+        return False
 
     def _handle_unusable(self, artifact, item) -> None:
         """处置"大小不足以继续处理"的产物（文件太小，或文件已不存在）。
@@ -853,12 +985,16 @@ class LiveEvents(BaseEvents):
             reason = (f'文件仅 {size / 1024 / 1024:.1f}MB，'
                       f'低于 {threshold:.0f}MB 阈值')
 
-        # 内存状态标记为 skipped：防止本次运行内被再次派发
+        # 内存状态标记为 failed：防止本次运行内被再次派发。
+        # 2026-11-29：原来写的是 'skipped'，而库里落的是 FAILED —— 两处不一致，
+        #   `_dispatch_pending_renders` 的跳过名单里又没有 'skipped'，于是同一轮里
+        #   这个槽位仍会被派发，走到 ``_settle_existing_product`` 把 FAILED 改回
+        #   RENDERED，下次重启再翻回来。名字与库保持一致。
         index = item.segment_idx - 1
         group = self.state_dict.get(item.session_id) or []
         if 0 <= index < len(group):
             vtype = _KIND_TO_VTYPE.get(artifact.kind, 'src_video')
-            group[index][vtype]['status'] = 'skipped'
+            group[index][vtype]['status'] = 'failed'
 
         if action is UnusableFileAction.ASK:
             self.logger.warning(
@@ -1421,6 +1557,12 @@ class LiveEvents(BaseEvents):
         video:VideoInfo = message.data.get('output')
         video_states = self._group_or_none(video.group_id, source='渲染/转码')
         if video_states is None:
+            # ⚠️ 2026-11-29：「重试失败任务」重投的任务带着旧 request_id，而它的
+            #    group_id 可能已经不在内存里（场次回收 / 重启后队列重建）。
+            #    原来在这里直接 return []，下面的兜底认领永远走不到，映射就永久
+            #    留在 .temp/retry_requests.json 里，重试成功了状态还是 failed。
+            #    先尝试认领（认领本身按 _gid 查 state_dict，不依赖这个分组）。
+            self._adopt_retry(request_id, video)
             # 返回空列表而非 None：本方法的契约是"要派发的消息列表"，调用方会直接
             # 拼接（``ret_msgs += func(msg)``），返回 None 会抛 TypeError。
             return []
@@ -1444,21 +1586,7 @@ class LiveEvents(BaseEvents):
         # wait 里摘掉 → 上面的循环一个都匹配不上，重试成功也白搭（状态停在
         # failed、不上传、不清理）。这里用失败时记下的映射兜底认领。
         if not matched and request_id is not None:
-            adopted = self._retriable_map().pop(request_id, None)
-            if adopted is not None:
-                self._save_retriable()
-                _gid, _vtype, _idx = adopted
-                _states = self.state_dict.get(_gid) or []
-                if 0 <= _idx < len(_states) and _vtype in _states[_idx]:
-                    slot = _states[_idx][_vtype]
-                    slot['wait'] = []
-                    slot['status'] = 'ready'
-                    slot['file'] = video
-                    self.logger.info(
-                        f'{self.name}: 重试成功，{_vtype} 状态由 failed 修正为 ready'
-                        f'（{getattr(video, "path", "?")}）')
-                    self._sync_artifact(_gid, _vtype, self._seg_no(_gid, _vtype, _idx),
-                                        path=video, state=ArtifactState.RENDERED)
+            self._adopt_retry(request_id, video)
         
         ret_msgs = []
         if self.config['common_event_args'].get('auto_upload'):
@@ -1491,6 +1619,11 @@ class LiveEvents(BaseEvents):
                     #    这里不认它 → 只要重启一次，这批文件就永远清不掉。
                     #    实盘：断尾人类/小鱼大王 累计 42.9 GB 源视频滞留在磁盘。
                     if info['status'] not in ('uploaded', 'upload_skipped', 'skipped'):
+                        continue
+                    # ⚠️ 2026-11-29：wait 里还有未完成的子任务（渲染/上传队列）说明
+                    #    这个槽位仍在流程中 —— 状态可能已被前面某轮先写成 uploaded，
+                    #    但文件还在被读取/写入。此时删源会把正在上传的输入抽走。
+                    if info.get('wait'):
                         continue
                     for clean_file_types, clean_arg in clean_args.items():
                         # 判断当前视频是否需要清理

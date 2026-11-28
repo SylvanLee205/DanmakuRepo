@@ -15,7 +15,7 @@
 
 ## 动手之前，按这个顺序读
 
-1. **`HANDOVER.md`** —— 状态快照、架构地图、**12 条铁律**、坑速查表、待办、命令速查
+1. **`HANDOVER.md`** —— 状态快照、架构地图、**14 条铁律**、坑速查表、待办、命令速查
 2. **`docs/maintainer-log.md`** —— 完整历史：每处改动的原因与踩过的坑（末尾是最近的大改）
 3. **`docs/project_state.md`** —— 设计取舍
 4. **`tools/README.md`** —— 58 个工具脚本按用途分组（找东西按"我要干什么"翻）
@@ -43,6 +43,10 @@
 - 路径：`from .paths import p, CONFIGS, LOGS, TEMP, system32, powershell_exe`
 - 外部工具：`from .utils.toolsmgr import find_tool` → `find_tool('ffmpeg')`
 - 写文件（配置/状态）：**原子写**（temp + `os.replace`）
+- 多实例共用一份 JSON（如 `.temp/retry_requests.json`）：**读-合并-写 + 进程级锁**，
+  不能各持一份内存副本整份覆写（45 个任务共用，谁后写谁抹掉别人）
+- 构造函数里**不要有写副作用**（清理、删除、重投任务）。需要的话做成显式参数，
+  默认关闭（例：`Cleaner(..., rearm_pending=False)` 给只读脚本用）
 - 异常：一律 `logger.warning(...)`，不吞
 - **`DMR/` 下代码不热加载** —— 改完必须重启：`python tools\restart_dmr.py`
   （桌面「DMR-重启」）。别手打 Stop+Start，会留下孤儿分段。
@@ -50,17 +54,16 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 670 个测试
-python tools\check_imports.py                     :: 模块导入完整性
+python -m unittest discover -s unit_tests -t .   :: 684 个测试
+python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
 ```
 
-## 当前状态（2026-11-29 00:55 快照，细节看 HANDOVER.md 第 2 节）
+## 当前状态（2026-11-29 01:50 快照，细节看 HANDOVER.md 第 2 节）
 
-- DMR + 守护进程运行中（11-28 07:57 由 `restart_when_idle` 自动重启）
-- 任务配置 45 个（另有 110 个停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
-- 11-29 01:02 由 `restart_when_idle` 自动重启，已加载到 `29663b5`（含 `d4c00ac` 的切段容差/静默切段）
+- DMR + 守护进程运行中（11-29 01:45 由 `restart_when_idle` 重启，加载 `7677ba4`）
+- 任务配置 45 个（另有停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
 

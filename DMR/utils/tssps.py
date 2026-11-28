@@ -150,6 +150,17 @@ def parse_sps_width_height(nal: bytes):
         return None
 
 
+def _strip_epb(nal: bytes) -> bytes:
+    """去掉 H.264 的防竞争字节（emulation prevention bytes）。
+
+    码流里出现 ``00 00 00/01/02/03`` 时编码器会插入一个 ``0x03``
+    （``00 00 03 xx``），保证码流里不会意外出现起始码。解析 SPS 必须按
+    **RBSP** 读，把这些 03 去掉；带着它读会让后面所有字段错位。
+    实测抖音的 SPS 里确实有（裁剪信息之后），只是宽高在前、碰巧没受影响。
+    """
+    return nal.replace(b'\x00\x00\x03', b'\x00\x00')
+
+
 def _find_sps_nal(buf) -> bytes:
     """在累积缓冲里找第一个 NAL type 7。找不到返回 b''。
 
@@ -171,7 +182,7 @@ def _find_sps_nal(buf) -> bytes:
             end = buf.find(b'\x00\x00\x01', h + 1)
             if end < 0:
                 return b''              # SPS 还没收全，等下一轮
-            return bytes(buf[h:end])
+            return _strip_epb(bytes(buf[h:end]))
         pos = i + 3
 
 
@@ -196,12 +207,40 @@ class SpsReader:
         """按出现顺序去重后的分辨率列表。"""
         return list(self._sizes)
 
+    def _resync(self, buf: bytes) -> bytes:
+        """确保缓冲从**包边界**开始；失步时丢弃若干字节重新对齐。
+
+        ⚠️ 2026-11-29：原来只写 ``if buf[base] != _SYNC: continue`` —— 一旦
+        某个字节被插/丢（网络重传、文件被截断后继续写），188 字节的格网就
+        永久错位，后面**所有**包都会被跳过，于是这一整段永远"检测不到分辨率"。
+        正常文件永远对齐，所以这一步平时零成本；只有首字节不是 0x47 才进入
+        搜索：有下一个包时要求它也以 0x47 开头（避免在载荷里撞上一个 0x47），
+        只有一包时先按它对齐。
+        """
+        if len(buf) < TS_PACKET_SIZE or buf[0] == _SYNC:
+            return buf
+        limit = min(len(buf) - 1, TS_PACKET_SIZE * 4)
+        for off in range(1, limit + 1):
+            if buf[off] != _SYNC:
+                continue
+            # 有下一个包时要求它也以 0x47 开头（防止在载荷里撞上一个 0x47）；
+            # 缓冲只有一个包时无从校验，先按它对齐。
+            nxt = off + TS_PACKET_SIZE
+            if nxt < len(buf) and buf[nxt] != _SYNC:
+                continue
+            logger.debug('TS 失步：丢弃 %d 字节后重新对齐。', off)
+            # 跨包累积的 PES 缓冲已经不可信了，一起丢掉
+            self._pending.clear()
+            return buf[off:]
+        return buf
+
     def feed(self, data: bytes):
         """喂一段新增的 TS 数据，返回本次**新发现**的分辨率列表。"""
         found = []
         if not data:
             return found
         buf = self._carry + data
+        buf = self._resync(buf)
         n = len(buf) // TS_PACKET_SIZE
         self._carry = buf[n * TS_PACKET_SIZE:]
         for i in range(n):

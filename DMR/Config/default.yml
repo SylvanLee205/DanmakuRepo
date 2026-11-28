@@ -503,9 +503,9 @@ upload_args:
     # 自定义上传**必须启用**，否则录完的分段不会被提交
     realtime: True
     # 重试次数，如果上传遇到错误将会重试，设置为0表示不重试
-    # 注意：重试会整个视频重传，并且阻塞后面视频的上传，不应该设置太大    retry: 3
+    # 注意：重试会整个视频重传，并且阻塞后面视频的上传，不应该设置太大
+    retry: 3
     timeout: 0
-    realtime: False
     min_length: 0
     command: ~
 

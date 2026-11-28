@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 
 from DMR.utils.mediahealth import describe, is_bad, probe_decode_errors
@@ -96,6 +97,12 @@ class RecordGuard:
         self._last_poll = 0.0
         self._health_done = False
         self._health_checked_at = 0.0
+        #: 体检在**后台线程**里跑（解码 45 秒），poll() 只查结果。
+        #: 以前是同步跑：主循环被卡住几十秒，期间不消费 ffmpeg 输出，
+        #: 15 秒窗口的超时判定就可能误伤（见 ffmpeg.py 的 _check_window_alive）。
+        self._health_thread = None
+        self._health_result = ''
+        self._deferred_size = None
         #: 最近一次 poll 命中的检测器：'' / 'health' / 'resolution'
         self.last_kind = ''
 
@@ -110,6 +117,11 @@ class RecordGuard:
         self._offset = 0
         self._base_size = None
         self._health_done = False
+        # 换段后旧结论作废；仍在跑的体检线程会按自己捕获的路径写结果，
+        # 写入前会比对路径，避免把上一段的结论记到新段上。
+        self._health_result = ''
+        self._health_thread = None
+        self._deferred_size = None
         self._last_poll = 0.0
 
     def poll(self, now: float = None) -> str:
@@ -140,15 +152,39 @@ class RecordGuard:
     # ── 分辨率 ────────────────────────────────────────────────────────────
     def _check_resolution(self, now: float) -> str:
         sizes = self._read_new_sps()
-        if not sizes:
-            return ''
         if self._base_size is None:
+            if not sizes:
+                return ''
+            # 第一个尺寸就是基准；同一批里剩下的仍然要比对（极少见，但别漏）
             self._base_size = sizes[0]
+            sizes = sizes[1:]
+
+        candidate = None
+        # ⚠️ 2026-11-29：开录 300 秒内检测到的换档原来被"暂不切段"直接吞掉 ——
+        #    SpsReader 已经把这个尺寸记进 _sizes（去重），过了 300 秒也不会再上报，
+        #    于是这一段还是"一个文件里两种分辨率"，正是要防的事。
+        #    现在把候选尺寸挂起（_deferred_size），到点后立刻切。
+        if self._deferred_size is not None:
+            candidate = self._deferred_size
+        else:
+            for size in sizes:
+                if not self._same_tier(size, self._base_size):
+                    candidate = size
+                    break
+        if candidate is None:
             return ''
-        for size in sizes:
-            if not self._same_tier(size, self._base_size):
-                return self._switch_reason(size, now)
-        return ''
+
+        elapsed = now - self._started_at
+        if elapsed < RESOLUTION_MIN_SEGMENT_SECONDS:
+            if self._deferred_size is None:
+                self.logger.info(
+                    f'{self.taskname}: 检测到分辨率 {self._fmt(self._base_size)} → '
+                    f'{self._fmt(candidate)}，本段仅 {elapsed:.0f} 秒，暂不切段'
+                    f'（录满 {RESOLUTION_MIN_SEGMENT_SECONDS / 60:.0f} 分钟后再切）。')
+            self._deferred_size = candidate
+            return ''
+        self._deferred_size = None
+        return self._switch_reason(candidate, now)
 
     @staticmethod
     def _same_tier(a, b) -> bool:
@@ -158,12 +194,7 @@ class RecordGuard:
 
     def _switch_reason(self, observed, now: float) -> str:
         elapsed = now - self._started_at
-        if elapsed < RESOLUTION_MIN_SEGMENT_SECONDS:
-            # 段太短，切了只会产生碎片；渲染端的统一尺寸会兜住这一小段
-            self.logger.info(
-                f'{self.taskname}: 检测到分辨率 {self._fmt(self._base_size)} → '
-                f'{self._fmt(observed)}，本段仅 {elapsed:.0f} 秒，暂不切段。')
-            return ''
+        # 「段太短」的情形已在 _check_resolution 里挂起处理，这里不再重复判断。
         recent = [t for t in self._switch_times if now - t < 3600]
         if len(recent) >= RESOLUTION_MAX_SWITCHES_PER_HOUR:
             self.logger.warning(
@@ -200,19 +231,40 @@ class RecordGuard:
 
     # ── 坏流体检 ──────────────────────────────────────────────────────────
     def _check_health(self, now: float) -> str:
+        # 后台线程已经给出结论 → 直接返回（只返回一次，上层立刻抛异常结束本段）
+        if self._health_result:
+            return self._health_result
+        if self._health_thread is not None:
+            return ''
         if self._health_done:
             return ''
         elapsed = now - self._started_at
         if elapsed < HEALTH_CHECK_AFTER_SECONDS:
             return ''
-        # 同一段只检一次；失败也不重试，避免坏流上反复起 ffmpeg
+        # 同一段只发起一次；失败也不重试，避免坏流上反复起 ffmpeg
         self._health_done = True
         self._health_checked_at = now
-        bad, detail = self._probe_health(self._path)
-        if bad:
-            return (f'{self.taskname}: 录制流解码异常（{detail}），'
-                    f'疑似拿到无效流，结束本段重试。')
+        path = self._path
+        # ⚠️ 2026-11-29：体检要同步解码 45 秒（超时上限 180 秒），放在主循环里
+        #    会把 ffmpeg 输出消费整个卡住 —— 期间的 15 秒无输出判定就成了误伤源。
+        #    改成后台线程，poll() 只查结果。
+        self._health_thread = threading.Thread(
+            target=self._probe_health_bg, args=(path,),
+            name=f'guard-health-{self.taskname}', daemon=True)
+        self._health_thread.start()
         return ''
+
+    def _probe_health_bg(self, path: str) -> None:
+        try:
+            bad, detail = self._probe_health(path)
+            if bad and path == self._path:
+                self._health_result = (
+                    f'{self.taskname}: 录制流解码异常（{detail}），'
+                    f'疑似拿到无效流，结束本段重试。')
+        except Exception as e:                                   # noqa: BLE001
+            self.logger.debug(f'{self.taskname}: 后台体检异常（忽略）：{e}')
+        finally:
+            self._health_thread = None
 
     def _probe_health(self, path: str):
         """解码文件头部若干秒，返回 (是否损坏, 描述)。"""

@@ -168,6 +168,23 @@ class TestArtifacts(_RepoTestCase):
         self.assertEqual(artifact.part_path, "seg1.part")
         self.assertEqual(artifact.state, ArtifactState.RECORDED)
 
+    def test_set_artifact_path_keeps_part_path_when_omitted(self):
+        """不传 part_path 时必须沿用旧值（显式传 None 才清空）。
+
+        ``LiveEvents._sync_artifact`` 会调 ``set_artifact_path(path=...)``
+        或 ``danmaku_path=...``，原来每次都会把 part_path 覆盖成 None，
+        中断恢复时就找不到 .part 中间文件了。
+        """
+        self.make_session()
+        self.repo.upsert_artifact("a1", "sess-1", 1, ArtifactKind.SOURCE,
+                                  ArtifactState.RECORDING, part_path="seg1.part")
+
+        self.repo.set_artifact_path("a1", danmaku_path="seg1.ass")
+
+        artifact = self.repo.get_artifact("a1")
+        self.assertEqual(artifact.part_path, "seg1.part")
+        self.assertEqual(artifact.danmaku_path, "seg1.ass")
+
     def test_set_artifact_path_records_final_file(self):
         self.make_session()
         self.repo.upsert_artifact("a1", "sess-1", 1, ArtifactKind.SOURCE,

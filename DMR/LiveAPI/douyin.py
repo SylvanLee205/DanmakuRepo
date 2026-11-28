@@ -150,7 +150,11 @@ class douyin(BaseAPI):
         # 而这个异常发生在 StreamDownloadTask 构造瞬间，会直接让该主播本次开播
         # 录不到（Downloader.newtask 抛异常 → 消息被丢弃）。配合 newtask 的
         # 自动重试（30/60/90 秒）使用，误重启风险可控。
-        text = self.sess.get(url, headers=self.headers, params=params, timeout=10).text
+        text = self.sess.get(url, headers=self.headers, timeout=10).text
+        # ⚠️ 2026-11-29：不要再传 params=params —— build_request_url 已经把
+        #    web_rid 写进 URL 的查询串（并参与签名），再传一次会让 requests
+        #    追加重复参数（web_rid 出现两遍），签名与参数对不上时抖音会返回
+        #    风控页，表现为 Onair 拿不到 data。
         data = json.loads(text)['data']
         return data
 
@@ -188,7 +192,10 @@ class douyin(BaseAPI):
         return real_urls
     
     def get_stream_url(self, stream_type=None, **kwargs) -> str:
-        stream_type = 'flv'
+        # ⚠️ 2026-11-29：原来无条件写死 'flv'，配置里的 stream_type 被静默忽略
+        #    （文档说可选，实际永远只有 flv）。现在只做**默认值**，显式配置仍生效。
+        if not stream_type:
+            stream_type = 'flv'
         
         avail_urls = self.get_stream_urls()
         selected_urls = []

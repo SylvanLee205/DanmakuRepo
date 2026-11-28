@@ -46,6 +46,13 @@ class DmRender(BaseRender):
         self.aencoder_args = aencoder_args
         self.output_resize = output_resize
         self.advanced_render_args = advanced_render_args if isinstance(advanced_render_args, dict) else {}
+        # ⚠️ 2026-11-29：``source_health_check`` 在 default.yml / global.yml 里写在
+        #    ``render_args.dmrender`` 的**顶层**，会作为关键字参数落进 **kwargs，
+        #    而本类读的是 ``advanced_render_args``（那是 dmrender 下面的另一个子字典）。
+        #    结果：开关永远取默认值 True，用户改成 False 也关不掉。
+        #    这里只记住顶层值作为兜底，取值时仍以 ``advanced_render_args`` 为准
+        #    （保持"运行时改成字典就能生效"的既有行为）。
+        self._source_health_check_fallback = bool(kwargs.get('source_health_check', True))
         # XML 弹幕转换参数（见 DMR/Config/default.yml 的 render_args.dmrender.dmconvert）
         self.dmconvert = dmconvert if isinstance(dmconvert, dict) else {}
         # GOP（关键帧间隔）：N 时 GOP = round(源帧率 * N)，即每 N 秒一个关键帧。
@@ -271,7 +278,8 @@ class DmRender(BaseRender):
         阈值见 ``DMR/utils/mediahealth.py``（正常分段实测 0 次宏块错误，
         vvu 那条坏流 60 秒内 292 次，中间没有灰区）。
         """
-        if not self.advanced_render_args.get('source_health_check', True):
+        if not self.advanced_render_args.get(
+                'source_health_check', self._source_health_check_fallback):
             return
         try:
             st = os.stat(video)

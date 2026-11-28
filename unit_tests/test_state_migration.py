@@ -209,6 +209,25 @@ class TestPayloadEncoding(DMRTestCase):
         self.assertEqual(decode_payload('{"resolution": [1280, 720]}')['resolution'],
                          (1280, 720))
 
+    def test_encode_video_info_accepts_json_string_and_stays_jsonable(self):
+        """``encode_video_info`` 收 JSON 字符串时，返回值必须仍是"纯 JSON" dict。
+
+        原实现直接 ``return decode_video_info(...)``，而那个函数会把时间字段还原成
+        ``datetime`` —— 调用方 ``encode_payload`` 再 ``json.dumps`` 就 TypeError，
+        整条产物登记失败（录制侧静默丢状态）。
+        """
+        import json as _json
+        from DMR.state.payload import encode_video_info
+
+        raw = _json.dumps({'path': 'x.flv', 'ctime': '2026-11-29T01:00:00'},
+                          ensure_ascii=False)
+        encoded = encode_video_info(raw)
+
+        self.assertIsInstance(encoded, dict)
+        # 必须能直接 json.dumps（不能含 datetime）
+        _json.dumps(encoded)
+        self.assertEqual(encoded['path'], 'x.flv')
+
 
 class TestPayloadReadTolerance(DMRTestCase):
     """经由仓储读取时的容错（坏数据不能让程序无法启动）。"""

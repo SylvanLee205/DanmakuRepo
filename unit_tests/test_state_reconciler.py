@@ -127,6 +127,22 @@ class TestStep0Sanitize(_RecoveryTestCase):
 
         self.assertEqual(self.repo.get_artifact("a1").state, ArtifactState.RECORDED)
 
+    def test_uploading_dm_video_becomes_rendered(self):
+        """dm_video 的 UPLOADING = 已渲染完成、正在传 → 回 RENDERED。
+
+        回到 RECORDED（=尚未渲染）会让 ``_group_a`` 跳过磁盘校验（dm_video 的
+        RECORDED 是合法豁免），无 moov 的半截 mp4 就永远查不出来。
+        """
+        self.make_session()
+        final = self.write("a.mp4")
+        self.make_artifact(ArtifactState.UPLOADING, path=final,
+                           kind=ArtifactKind.DANMAKU_VIDEO)
+
+        self.manager().reconcile()
+
+        self.assertEqual(self.repo.get_artifact("a1").state,
+                         ArtifactState.RENDERED)
+
     def test_reconcile_is_idempotent(self):
         """对账重复运行不应产生额外变化（第 0 步保证）。"""
         self.make_session()

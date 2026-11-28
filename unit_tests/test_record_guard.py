@@ -103,6 +103,25 @@ class TestSpsReader(DMRTestCase):
         reader = SpsReader()
         self.assertEqual(reader.feed(os.urandom(4096)), [])
 
+    def test_resync_after_losing_alignment(self) -> None:
+        """字节被插/丢导致 188 格网错位后，必须能自己重新对齐。
+
+        原来只写 ``if buf[base] != 0x47: continue``：一旦错位，后续**所有**包
+        都被跳过，这一整段永远"检测不到分辨率"（换档守护等于失效）。
+        """
+        data = _video_pes_packets()
+        reader = SpsReader()
+        # 前面塞 5 个垃圾字节，模拟文件被截断后续写导致的对齐丢失
+        reader.feed(b'\xde\xad\xbe\xef\x99' + data)
+        self.assertIn((1088, 1920), reader.sizes)
+
+    def test_emulation_prevention_bytes_are_stripped(self) -> None:
+        """SPS 里的 00 00 03 是防竞争字节，读之前必须去掉（按 RBSP 解析）。"""
+        from DMR.utils.tssps import _strip_epb
+        self.assertEqual(_strip_epb(b'\x00\x00\x03\x01\xff'), b'\x00\x00\x01\xff')
+        self.assertEqual(_strip_epb(b'\x00\x00\x03\x00\x00\x03\x02'),
+                         b'\x00\x00\x00\x00\x02')
+
 
 class _GuardBase(DMRTestCase):
 
@@ -180,6 +199,25 @@ class TestRecordGuardResolution(_GuardBase):
         self.assertEqual(reason, '')
         self.assertTrue(any('暂不切段' in line for line in logs.output))
 
+    def test_short_segment_switch_is_deferred_not_lost(self) -> None:
+        """300 秒内检测到的换档要挂起，到点后必须切 —— 不能被吞掉。
+
+        SpsReader 会去重：这个尺寸一旦进过 _sizes，后续 feed() 不再上报。
+        原来「暂不切段」直接 return，于是录满 300 秒也不会再切，
+        这一段还是"一个文件里两种分辨率"，正是要防的事故。
+        """
+        self._append(_video_pes_packets())
+        start = 1000.0
+        self.guard.on_segment(self.path, started_at=start)
+        self.guard.poll(now=start + 10)
+        self._feed_size(720, 1280)
+        self.assertEqual(self.guard.poll(now=start + 30), '')     # 挂起
+        self.assertEqual(self.guard._deferred_size, (720, 1280))
+        reason = self.guard.poll(now=start + 400)                 # 已过 300 秒
+        self.assertIn('清晰度换档', reason)
+        self.assertIn('720x1280', reason)
+        self.assertIsNone(self.guard._deferred_size)
+
     def test_rate_limited_after_many_switches(self) -> None:
         """一小时内切太多次就不再切（交给渲染端统一尺寸兜底）。"""
         start = 1000.0
@@ -221,12 +259,27 @@ class TestRecordGuardHealth(DMRTestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def _poll_settled(self, now):
+        """第一次 poll 只发起后台体检，等线程结束后再 poll 拿结论。
+
+        2026-11-29：体检从同步改成后台线程（同步解码 45 秒会把 ffmpeg 输出
+        消费整个卡住，15 秒无输出判定就会误伤），所以结论要下一轮 poll 才可见。
+        """
+        first = self.guard.poll(now=now)
+        thread = self.guard._health_thread
+        if thread is not None:
+            thread.join(timeout=5)
+        # 跳过 poll 的 10 秒节流
+        return first or self.guard.poll(
+            now=now + resguard.RESOLUTION_POLL_INTERVAL + 1)
+
     def test_bad_stream_triggers_interrupt(self) -> None:
         bad = {'mb_errors': 292, 'concealed': 762000, 'lines': 300,
                'timed_out': False, 'error': ''}
         with mock.patch.object(resguard, 'probe_decode_errors', return_value=bad):
             self.guard.on_segment(self.path, started_at=0.0)
-            reason = self.guard.poll(now=resguard.HEALTH_CHECK_AFTER_SECONDS + 1)
+            reason = self._poll_settled(
+                now=resguard.HEALTH_CHECK_AFTER_SECONDS + 1)
         self.assertIn('解码异常', reason)
         self.assertIn('292', reason)
         self.assertEqual(self.guard.last_kind, 'health')
@@ -237,7 +290,8 @@ class TestRecordGuardHealth(DMRTestCase):
         with mock.patch.object(resguard, 'probe_decode_errors', return_value=good):
             self.guard.on_segment(self.path, started_at=0.0)
             self.assertEqual(
-                self.guard.poll(now=resguard.HEALTH_CHECK_AFTER_SECONDS + 1), '')
+                self._poll_settled(now=resguard.HEALTH_CHECK_AFTER_SECONDS + 1),
+                '')
 
     def test_health_runs_only_once_per_segment(self) -> None:
         good = {'mb_errors': 0, 'concealed': 0, 'lines': 0,
@@ -247,6 +301,8 @@ class TestRecordGuardHealth(DMRTestCase):
             self.guard.on_segment(self.path, started_at=0.0)
             now = resguard.HEALTH_CHECK_AFTER_SECONDS + 1
             self.guard.poll(now=now)
+            if self.guard._health_thread is not None:
+                self.guard._health_thread.join(timeout=5)
             self.guard.poll(now=now + 60)
             self.guard.poll(now=now + 120)
         self.assertEqual(probe.call_count, 1)
@@ -258,7 +314,8 @@ class TestRecordGuardHealth(DMRTestCase):
         with mock.patch.object(resguard, 'probe_decode_errors', return_value=to):
             self.guard.on_segment(self.path, started_at=0.0)
             self.assertEqual(
-                self.guard.poll(now=resguard.HEALTH_CHECK_AFTER_SECONDS + 1), '')
+                self._poll_settled(now=resguard.HEALTH_CHECK_AFTER_SECONDS + 1),
+                '')
 
 
 class TestRenderScaleArgs(DMRTestCase):

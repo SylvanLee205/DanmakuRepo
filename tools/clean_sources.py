@@ -435,8 +435,20 @@ def find_candidates(min_age_minutes=1440):
                 if state_map is None:
                     skipped.append((p, '本地已渲染，但状态库不可用，无法确认上传状态'))
                     continue
+                # ⚠️ 2026-11-29：state_map 的键是**视频**路径（.mkv/.ts/.flv），
+                #    .ass 是同一分段的附属文件，用弹幕路径查永远查不到 →
+                #    所有 .ass 都被判"状态库无该分段的记录"而永久跳过（清不掉）。
+                #    查不到时换成同名视频再查一次。
+                _key = _norm_path(p)
+                if _key not in state_map and p.lower().endswith('.ass'):
+                    _stem_path = os.path.splitext(p)[0]
+                    for _ext in ('.mkv', '.ts', '.flv', '.mp4'):
+                        _alt = _norm_path(_stem_path + _ext)
+                        if _alt in state_map:
+                            _key = _alt
+                            break
                 dm_state, dm_reason = state_map.get(
-                    _norm_path(p), (None, '状态库无该分段的记录'))
+                    _key, (None, '状态库无该分段的记录'))
                 if dm_state == 'uploaded':
                     ok.append((p, os.path.getsize(p), age_min,
                                '本地已渲染 + 状态库确认已上传'))

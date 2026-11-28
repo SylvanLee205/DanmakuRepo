@@ -772,6 +772,12 @@ class TestDanmakuPairingWithSegment(_TaskTestCase):
             rename_ok=False, advanced_video_args={'min_video_size': 100})
 
         raw = self.write('[正在录制]mytask-Part001.flv', size_mb=1.0)
+        # 模拟下载引擎已经通过 inprogress_callback 登记了"进行中"：
+        # 文件随后被删，这条记录必须一起清掉（否则重启对账会把它当成
+        # interrupted/missing，每轮刷告警，还占着这个 segment_id）。
+        self.repo.upsert_artifact('sess-1:src_video:1', 'sess-1', 1,
+                                  ArtifactKind.SOURCE, ArtifactState.RECORDING,
+                                  path=raw)
         task.segment_callback(raw)
 
         # ⚠️ 必须在回调**之后**读 next_file()：part 计数是在 split() 内部推进的
@@ -783,6 +789,55 @@ class TestDanmakuPairingWithSegment(_TaskTestCase):
                          '该段自己的弹幕文件应被删除')
         self.assertIsNone(self.repo.get_artifact('sess-1:src_video:1'),
                           '过小分段不应登记产物')
+
+
+class TestOnairThreeState(_TaskTestCase):
+    """``_onair`` 的三态语义：True 在播 / False 确认下播 / None 查询失败。
+
+    原代码写的是 ``if not self.liveapi.Onair()`` —— 接口超时/风控返回的 None
+    被当成"下播"：清零重试计数、累计 stop_waited，到点宣布直播结束并换 sess_id，
+    把一场直播切成好几场（抖音返回空 data 时一分钟能踩好几次）。
+    """
+
+    def _task_with(self, values):
+        from DMR.Downloader import stream_downloader as sd
+
+        task = self.make_task()
+        seq = list(values)
+
+        class _Api:
+            def __init__(self):
+                self.n = 0
+
+            def Onair(self):
+                value = seq[min(self.n, len(seq) - 1)]
+                self.n += 1
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+        task.liveapi = _Api()
+        # 两次尝试之间会 sleep(2)，测速无关，直接跳过
+        patcher = __import__('unittest.mock').mock.patch.object(sd.time, 'sleep')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return task
+
+    def test_none_means_unknown(self):
+        self.assertIsNone(self._task_with([None])._onair())
+
+    def test_exception_means_unknown(self):
+        self.assertIsNone(self._task_with([RuntimeError('timeout')])._onair())
+
+    def test_false_means_offline(self):
+        self.assertIs(self._task_with([False])._onair(), False)
+
+    def test_true_means_live(self):
+        self.assertIs(self._task_with([True])._onair(), True)
+
+    def test_retries_once_before_giving_up(self):
+        """偶发抖动重试一次就能救回来，不必等下一轮（30~60 秒）。"""
+        self.assertIs(self._task_with([None, True])._onair(), True)
 
 
 if __name__ == "__main__":

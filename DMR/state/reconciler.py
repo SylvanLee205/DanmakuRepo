@@ -344,16 +344,31 @@ class RecoveryManager:
         transitions = {
             ArtifactState.RECORDING: ArtifactState.INTERRUPTED,
             ArtifactState.RENDERING: ArtifactState.RECORDED,
-            ArtifactState.UPLOADING: ArtifactState.RECORDED,
+            ArtifactState.UPLOADING: None,      # 按产物种类分别处理，见下
         }
+
+        def _target(artifact) -> ArtifactState:
+            if artifact.state is ArtifactState.UPLOADING:
+                # ⚠️ 2026-11-29：UPLOADING 一律回 RECORDED 是错的。
+                #   dm_video 的 UPLOADING 意味着**已经渲染完成**、正在传；
+                #   回 RECORDED（=尚未渲染）会让它走"待渲染"分支，
+                #   同时 _group_a 对 dm_video 的 RECORDED 是豁免磁盘校验的，
+                #   于是残缺成品（无 moov 的半截 mp4）永远查不出来。
+                #   回 RENDERED 才是磁盘事实：文件在、只差上传。
+                return (ArtifactState.RENDERED
+                        if artifact.kind is ArtifactKind.DANMAKU_VIDEO
+                        else ArtifactState.RECORDED)
+            return transitions[artifact.state]
+
         for artifact in self.repo.list_artifacts(states=list(transitions)):
-            target = transitions[artifact.state]
+            target = _target(artifact)
             self.repo.set_artifact_state(
                 artifact.artifact_id, target,
-                # 回到 RECORDED 表示"这次没出错"，把上次遗留的错误清掉；
+                # 回到 RECORDED/RENDERED 表示"这次没出错"，把上次遗留的错误清掉；
                 # ⚠️ 现在 set_artifact_state 把 last_error=None 视为"不改动"，
                 # 清空必须显式传空串（2026-11-16 L-7）。
-                last_error="" if target is ArtifactState.RECORDED
+                last_error="" if target in (ArtifactState.RECORDED,
+                                            ArtifactState.RENDERED)
                 else "进程退出时仍在运行",
             )
             report.unstable.append(

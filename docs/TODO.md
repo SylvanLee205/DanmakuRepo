@@ -28,6 +28,29 @@
 
 ---
 
+## 0. 2026-11-29 复审：已修 19 条，剩下这些（低优先，未修）
+
+复审共提约 20 条，`@7677ba4` 修掉 19 条（清单见 CHANGELOG）。以下是**核验过、
+但判断"现在修不划算"**的项，按影响面排序。它们的共同点是：要么当前生产路径走不到，
+要么属于性能/体验优化，不影响正确性。
+
+| # | 位置 | 问题 | 为什么暂时不修 |
+|---|---|---|---|
+| 1 | `DMR/WebService/*` | 模板多处 `.innerHTML` 拼接（XSS）、POST 无 CSRF、`/api/put_message` 可注入任意 PipeMessage；`get_tasks_data()` 无锁遍历且硬编码 `task.plat/url`（`videos`/`virtual` 任务会 AttributeError） | `enabled_plugins` 里**没有 webservice**，未启用即不可达。启用前必须先做这三件事。 |
+| 2 | `DMR/Task/liveevents.py` `_check_for_clean` | 派发 24h 延迟删除时就把 `src_video` 标成 `CLEANED`；若期间重启，D4 会因"全终态"回收整个 session（此后 maintenance / clean_sources 查不到该源） | 只影响"重启恰好落在延迟窗口内"的窄场景，且丢的是已确认上传的源。改动会牵动 D4 规则，风险大于收益。 |
+| 3 | `DMR/Cleaner/__init__.py` `_rearm_pending` | 一条记录含多对文件时，剔除无效对后 `len(alive)+len(overdue)==len(entries)` 仍成立 → 不写回，清单里留无效条目 | 幂等、每轮重试一次、只是日志噪音；不丢数据。 |
+| 4 | `DMR/Downloader/Danmaku/asswriter.py` | 每条弹幕 `open`/`close` 一次（应为持久句柄）；`_track_tails` 锁外读写 | 弹幕高峰的 I/O 优化，收益取决于磁盘；改动会碰热路径，需单独一轮压测。 |
+| 5 | `DMR/Render/dmrender.py` | 单次渲染最多触发 3 次独立 `ffprobe`（可一次探测复用） | 每次约 0.2 秒，20 分钟片子里可忽略。 |
+| 6 | `DMR/LiveAPI/danmaku/bilibili.py` | 原地修改类级 `Bilibili.headers`、`"uid": 0` 硬编码、协程内调同步无超时 `getWbiKeys()`、`decode_msg` 误写 `j.get('info')[13]` | B 站弹幕是次要功能（主力在抖音），且这几处要联调真实 WS 才能验证。 |
+| 7 | `tools/rename_orphans.py` | 用 `[正在录制]<主播>-...` 里的主播名当 `taskname`（`07小狗` vs `TG07小狗`、`饭` vs `别饭我` 这类会错）；`artifact_id` 用 `orphan-<digest>` 而非标准 `sid:kind:idx` | 只在不走正常恢复流程时手工用；标准恢复（`reconcile`）已覆盖绝大多数场景。 |
+| 8 | `configs/temp/` | 存在尾随空格文件 `DMR-蓝羊羊不懒 .yml`；17 个 `DMR-*.yml` 与 `configs/` 同名（旧副本） | `temp/` 是停用区，DMR 主流程不加载；只影响 `recover_part` 的任务名推断。清理前需逐个确认不是"唯一副本"。 |
+| 9 | `DMR/Uploader/biliuprs.py` / `__init__.py` | 并行分支（`task_upload_lock=False`）等首段完成后仍传 `bvid=None` 会新建重复稿件；`add_task` 漏传 `taskname` 使 `upload_groups.taskname` 恒为空串 | 生产用 rclone，B 站上传引擎未启用；`taskname` 只影响界面展示。 |
+| 10 | `DMR/Downloader/pyrequests.py` / `streamgears.py` / `ytdlp.py` / `yutto.py` | 非主力下载器的若干缺陷（HLS `seg_duration` 错配、`glob` 未转义方括号、`info` 未定义、同秒目录冲突等） | 生产全部走 ffmpeg 引擎；这些只在切换引擎时才会踩到。 |
+| 11 | `tools/recover_part.py` | `output_format: ts` 时仍写 `-f matroska` | 生产用 flv，`ts` 场景极少。 |
+| 12 | `tools/retry_failed_uploads.py` | 重试目标目录未脱敏 emoji；成功后未从 `.temp/failed_uploads.json` 移除 | 目前只有 1 条 11-18 的 `🐈小鱼` 记录；用 rclone 手工补传即可。 |
+
+---
+
 ## 1. 未提交改动（工作区 WIP）遗留的问题
 
 这批改动位于 `DMR/LiveAPI/danmaku/bilibili.py`、`DMR/LiveAPI/douyu.py`，

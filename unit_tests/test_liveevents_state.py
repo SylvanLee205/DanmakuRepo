@@ -542,6 +542,48 @@ class TestSettleExistingProduct(_SyncTestCase):
         self.assertIsNotNone(artifact)
         self.assertEqual(artifact.state, ArtifactState.UPLOADED)
 
+    def test_db_state_uploaded_is_not_downgraded_when_journal_gone(self):
+        """库里已是 UPLOADED、待删清单却查不到 → 必须保持 UPLOADED。
+
+        待删清单是 24 小时延迟队列，清理完就从文件里消失。原来只认
+        "清单里有"这一个证据，于是已上传的成品被写回 RENDERED，
+        下一轮 resume 又渲染又重传 GB 级文件。
+        """
+        product = self.path("主播-2026年11月20日20点00分（弹幕版）.mp4")
+        open(product, "wb").close()
+        events = self._events(journal=[])
+        self.repo.create_session("g1", "testtask")
+        self.repo.upsert_artifact(
+            make_artifact_key("g1", ArtifactKind.DANMAKU_VIDEO, 1),
+            "g1", 1, ArtifactKind.DANMAKU_VIDEO, ArtifactState.UPLOADED,
+            path=product)
+
+        events._settle_existing_product("g1", "dm_video", 0, product)
+
+        artifact = self.artifact("g1", ArtifactKind.DANMAKU_VIDEO, 1)
+        self.assertEqual(artifact.state, ArtifactState.UPLOADED,
+                         "库里已确认上传的成品不能被降级重传")
+
+    def test_failed_product_is_not_resurrected_as_rendered(self):
+        """库里 FAILED 的残缺成品不能被"磁盘上有文件"改成 RENDERED。
+
+        否则每次重启都走一遍 FAILED →（派发）→ RENDERED →（恢复时又太小）
+        → FAILED 的来回翻，永远走不到重新渲染，日志也永远在重复。
+        """
+        product = self.path("主播-2026年11月21日21点00分（弹幕版）.mp4")
+        open(product, "wb").close()
+        events = self._events(journal=[])
+        self.repo.create_session("g1", "testtask")
+        self.repo.upsert_artifact(
+            make_artifact_key("g1", ArtifactKind.DANMAKU_VIDEO, 1),
+            "g1", 1, ArtifactKind.DANMAKU_VIDEO, ArtifactState.FAILED,
+            path=product, last_error="文件仅 1.2MB，低于 30MB 阈值")
+
+        events._settle_existing_product("g1", "dm_video", 0, product)
+
+        artifact = self.artifact("g1", ArtifactKind.DANMAKU_VIDEO, 1)
+        self.assertEqual(artifact.state, ArtifactState.FAILED)
+
     def test_no_journal_entry_falls_back_to_rendered(self):
         """没有上传证据 → 只补记 RENDERED，交回上传流程（不假装已上传）。"""
         product = self.path("主播-2026年11月16日06点56分（弹幕版）.mp4")
@@ -762,6 +804,19 @@ class TestRetryJournal(_SyncTestCase):
         ev._save_retriable()
 
         self.assertNotIn('rid-2', self._events()._retriable_map())
+
+    def test_concurrent_instances_do_not_overwrite_each_other(self):
+        """45 个任务共用一份映射文件：后写者不得抹掉别人刚写的条目。"""
+        a = self._events()
+        b = self._events()
+        a._retriable_map()['rid-a'] = ('g1', 'dm_video', 0)
+        a._save_retriable()
+        b._retriable_map()['rid-b'] = ('g2', 'dm_video', 1)
+        b._save_retriable()
+
+        restarted = self._events()
+        self.assertIn('rid-a', restarted._retriable_map())
+        self.assertIn('rid-b', restarted._retriable_map())
 
     def test_corrupt_journal_is_ignored(self):
         with open(self.journal, 'w', encoding='utf-8') as f:

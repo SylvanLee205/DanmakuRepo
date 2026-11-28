@@ -137,6 +137,18 @@ def has_emoji(s):
     return any(ord(c) > 0xFFFF for c in s)
 
 
+def _sanitize_dir_name(name: str) -> str:
+    """云端目录名与本地任务名对齐：上传器会把 emoji 等字符洗掉。
+
+    直接复用上传端的实现，避免两处规则漂移。
+    """
+    try:
+        from DMR.Uploader.subprocess_uploader import SubprocessUploader
+        return SubprocessUploader._sanitize_remote_path(str(name))[0]
+    except Exception:                                            # noqa: BLE001
+        return str(name)
+
+
 def load_skip_rule(root):
     """读 DMR 的"跳过上传"规则（render_args.dmrender.skip_upload_rule）。
 
@@ -380,7 +392,14 @@ def main():
         out('跳过上传规则: 未启用')
 
     for task, local_dir in local_tasks:
-        cloud_files = cloud.get(task, set())
+        # ⚠️ 2026-11-29：上传时 ``SubprocessUploader._sanitize_remote_path`` 会把
+        #    云端目录名里的 emoji 洗掉（``鱼子🔅`` → ``鱼子``），云端清单的 key 是
+        #    洗过的名字。这里如果拿本地原名去查，所有含 emoji 的主播都会被判成
+        #    "云端没有文件"直接跳过 —— 恰是最需要审计的那几个（曾经丢过 0.83GB）。
+        _cloud_name = _sanitize_dir_name(task)
+        cloud_files = cloud.get(task) or cloud.get(_cloud_name) or set()
+        if _cloud_name != task:
+            out(f'  【{task}】云端目录名已脱敏为「{_cloud_name}」')
         local_files = [f for f in os.listdir(local_dir) if f.endswith(('.mp4', '.mkv'))]
 
         # 该任务的上传起点 = 云端最早文件的日期

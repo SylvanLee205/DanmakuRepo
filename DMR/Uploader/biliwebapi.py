@@ -795,7 +795,11 @@ class BiliWebApi:
         elif ret["code"] == 10010:
             self.videos = None
             logger.warning('稿件被锁定或已经删除, 即将提交新稿件')
-            raise
+            # ⚠️ 2026-11-29：原来这里是裸 ``raise``，但它不在 except 块里 ——
+            #    执行到就抛 RuntimeError("No active exception to reraise")，
+            #    把"稿件被锁"这条明确原因盖掉了，上层只能看到一句莫名其妙的
+            #    重抛失败。这里给一个能看懂的异常（上层据此转投新稿件）。
+            raise Exception(f'稿件不可编辑（code=10010，可能被锁定或已删除）：{ret}')
         else:
             raise Exception(ret)
 

@@ -33,6 +33,7 @@ def is_dm_video_path(path) -> bool:
 class Cleaner():
     def __init__(self,
                  pipe:Tuple[queue.Queue, queue.Queue],
+                 rearm_pending: bool = True,
                  **kwargs,
                  ) -> None:
         
@@ -48,10 +49,16 @@ class Cleaner():
         #    普通 Lock 不可重入 → 自死锁（第一版就是这么挂住的）。
         self._lock = threading.RLock()
         # P0-1：重读待删清单，把上次进程没来得及执行的延迟清理接回来
-        try:
-            self._rearm_pending()
-        except Exception as e:
-            self.logger.error(f'恢复待删清单失败（不影响正常清理）: {type(e).__name__}: {e}')
+        # ⚠️ 2026-11-29：``rearm_pending=False`` 供**只读检查脚本**使用。
+        #    ``tools/check_imports.py`` 会实例化 Cleaner 做一次"真实清理测试"，
+        #    而实例化本身就会把到期的待删条目重新提交删除 —— 跑一次导入检查
+        #    就可能删掉线上的源视频。检查脚本不要接这一环。
+        self._rearm_enabled = bool(rearm_pending)
+        if self._rearm_enabled:
+            try:
+                self._rearm_pending()
+            except Exception as e:
+                self.logger.error(f'恢复待删清单失败（不影响正常清理）: {type(e).__name__}: {e}')
     
     # ── 待删清单（P0-1 修复，2026-10-19）──────────────────────────────
     #

@@ -16,6 +16,10 @@ from .resguard import RecordGuard, SegmentSwitch
 # （实测可到数百 MB）。缓冲只用于判断近期状态，溢出时丢弃最旧的行。
 MSG_QUEUE_MAXSIZE = 4096
 
+#: 行缓冲尚未初始化时的占位锁（``_log()`` 可能在 ``start_ffmpeg`` 之前被调用，
+#: 例如构造后立刻失败、只打一行错误上下文）。持锁几乎无成本。
+_NULL_LOCK = threading.Lock()
+
 class FFmpegDownloader():
     default_header = {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -78,11 +82,18 @@ class FFmpegDownloader():
         ``_lines``：待主循环处理的行（FIFO，主循环每次取一行）。
         ``_log_lines``：同样的行，用于超时/出错时报出最近日志。
         两者都是 ``deque(maxlen=MSG_QUEUE_MAXSIZE)``，因此行数与内存都有硬上界；
-        主循环每处理完一行就从 ``_log_lines`` 里删掉它，使日志尾始终只覆盖
+        主循环每处理完一行就把两边的队首一起弹掉，使日志尾始终只覆盖
         "尚未处理完"的那一段。
+
+        ⚠️ 2026-11-29：两个 deque 由监控线程写、主线程读，原来完全没有锁，
+        而且用 ``_log_lines.remove(line)``（O(n) 且依赖值相等）。并发下会撞上
+        ``RuntimeError: deque mutated during iteration``（``_log()`` 迭代时正好
+        被 append 挤掉队首）；值重复时还会删错那一行。现在统一加锁，
+        并用 ``popleft()`` 保持两个队列同步。
         """
         self._lines = deque(maxlen=MSG_QUEUE_MAXSIZE)
         self._log_lines = deque(maxlen=MSG_QUEUE_MAXSIZE)
+        self._line_lock = threading.Lock()
         # 监控线程累计读到的行数（含 [hls 行）。主循环用它判定"窗口内是否有输出"，
         # 这比"看日志是否为空/是否含 info 行"可靠：只要 ffmpeg 还在吐东西，
         # 无论吐的是进度行还是 HLS 解复用行，都不应该被判定为管道故障。
@@ -96,26 +107,29 @@ class FFmpegDownloader():
         ``log`` 之外会导致 HLS 起流/切流的那十几秒里 ``log`` 为空，从而被误判成
         "管道读取错误"并白白重试一次。
         """
-        self._lines.append(line)
-        self._log_lines.append(line)
+        with self._line_lock:
+            self._lines.append(line)
+            self._log_lines.append(line)
         # 单调递增的累计计数：主循环用它判断"这个 15 秒窗口内到底有没有收到输出"。
         self._received_lines += 1
 
     def _drain_line(self):
         """由主循环调用：取出一行并把它从日志尾移除；缓冲为空返回 ``None``。"""
-        try:
-            line = self._lines.popleft()
-        except IndexError:
-            return None
-        try:
-            self._log_lines.remove(line)
-        except ValueError:      # 溢出时该行可能已被丢弃
-            pass
+        with self._line_lock:
+            try:
+                line = self._lines.popleft()
+            except IndexError:
+                return None
+            try:
+                self._log_lines.popleft()
+            except IndexError:      # 理论上不会发生（两个队列同步推进）
+                pass
         return line
 
     def _log(self):
         """最近尚未处理完的行，作为报错上下文。"""
-        return '\n'.join(self._log_lines)
+        with getattr(self, '_line_lock', _NULL_LOCK):
+            return '\n'.join(self._log_lines)
 
     def _close_proc_pipes(self):
         """kill 之后主动关闭管道：communicate 未能正常收尾时管道会一直挂着。"""
@@ -333,8 +347,9 @@ class FFmpegDownloader():
             self.logger.debug('ffmpeg downloader stoped.')
             return
         # 把尚未处理的输出一起打进日志（缓冲有上界，不会无限增长）
-        if self._log_lines:
-            self.logger.debug(f'{self.taskname} ffmpeg: ' + self._log())
+        _pending_log = self._log()
+        if _pending_log:
+            self.logger.debug(f'{self.taskname} ffmpeg: {_pending_log}')
             
         try:
             out, _ = self.ffmpeg_proc.communicate('q',timeout=3)
@@ -347,5 +362,12 @@ class FFmpegDownloader():
         
         if self.thisfile:
             time.sleep(1)
+            # 体检判坏的流也照常登记：文件留在磁盘上可人工核对，状态库也有记录
+            # 可追溯（渲染端 _source_health_gate 会再拦一次，不会产出成品）。
+            # 这里只把原因写清楚，避免日志里"凭空少了一段"。
+            if getattr(self.guard, 'last_kind', '') == 'health':
+                self.logger.warning(
+                    f'{self.taskname}: 本段已判定为坏流，仍登记为分段（文件保留、'
+                    f'不参与成品），供人工核对。')
             self.segment_callback(self.thisfile)
         self.logger.debug('ffmpeg downloader stoped.')

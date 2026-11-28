@@ -101,7 +101,7 @@ CD2 挂载盘方案已于 2026-11-02 废弃（上传改走 rclone 直传，
 
 | 脚本 | 干什么 |
 |---|---|
-| `check_imports.py` | 模块导入完整性 + 真实清理测试 |
+| `check_imports.py` | 模块导入完整性 + 真实清理测试（在临时目录，`rearm_pending=False`，**不会**动线上待删清单） |
 | `check_undefined_names.py` | 未定义名字（AST + 运行时） |
 | `check_critical_names.py` | 关键名字是否可获取（防渲染/上传静默失败） |
 | `audit_configs.py` | 配置审计 |
