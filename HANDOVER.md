@@ -307,6 +307,10 @@ main.py
       之间跳（`状态已对齐：xxx 早前判定失败，保持 failed`）；
     - 开录 5 分钟内换档会打 `暂不切段（录满 5 分钟后再切）`，之后应看到一次
       `清晰度换档` 而不是"什么也没发生"。
+13. **插件注册时序修复要等下次重启才生效**（`@99a5782` 只改了代码，当前进程是 21:46
+    起的旧代码）。下次重启后看启动日志：`Unknown target 'cleaner'` 应该**彻底不再出现**，
+    且 cleaner 会是第一个 `Plugin cleaner started.`。若仍有，说明 `_rearm_pending`
+    还有别的入口绕过了登记。
 
 
 ---
@@ -351,7 +355,7 @@ python tools\check_undefined_names.py        :: 未定义名字
 
 | 依赖 | 用途 | 备注 |
 |---|---|---|
-| ffmpeg / ffprobe | 录制、渲染、探测 | `C:\User Program Files\ffmpeg\`（不在 PATH，走 toolsmgr 找） |
+| ffmpeg / ffprobe | 录制、渲染、探测 | `C:\User Program Files\FFmpeg\bin\`（不在 PATH，走 toolsmgr 找） |
 | rclone | 上传 | `cd2:` = CD2 的 WebDAV（→百度网盘）、`123pan:` = 123云盘。配置在 `%APPDATA%\rclone\rclone.conf`（含密码，别提交） |
 | CD2 (`clouddrive.exe`) | WebDAV 网盘通道 | **以 Windows 服务运行**。若它挂掉上传会失败（进 `failed_uploads.json`，不丢文件），修好后重试补传 |
 | biliup | B 站投稿 | 可选 |
@@ -361,6 +365,21 @@ python tools\check_undefined_names.py        :: 未定义名字
 
 > ⚠️ **Server酱 key 曾硬编码在 `notify.py` 里并进了 git 历史**（公开仓库可见）。
 > 代码已改成读配置，但**旧 key 必须去 Server酱³ 后台重置**才作废。
+
+**本机实测版本（2026-11-29 核对，换机器/升级后请刷新这张表）**
+
+| 组件 | 版本 | 备注 |
+|---|---|---|
+| Python | **3.11.9**（`.venv`） | `requirements.txt` 故意不钉版本，实测 3.9~3.13 可用 |
+| ffmpeg | **n9.0.2**-22-g46d8f462ee（2026-10-01，gcc 16.2.0） | 要带 `hevc_qsv`（Intel QSV）—— 渲染端 `vencoder: hevc_qsv` 依赖它 |
+| rclone | **v1.75.1** | `cd2:` / `123pan:` 两个 remote |
+| stream-gears | 0.2.4 | B 站流下载 |
+| biliass | 2.3.1 | 弹幕 XML → `.ass` |
+| streamlink / yt-dlp / yutto | 8.1.0 / 2025.12.8 / 2.1.1 | 备用流源 |
+| requests / aiohttp | 2.32.5 / 3.13.3 | 通知走 requests（Windows 自带 curl+Schannel 握手会失败，别换回去） |
+| PyYAML / lxml / protobuf | 6.0.3 / 6.0.2 / 6.33.3 | 配置、解析、弹幕协议 |
+| quickjs / jsengine | 1.19.4 / 1.0.7.post1 | 抖音 webmssdk 签名 |
+| biliup | **本机未安装** | 可选；B 站投稿走内置 `DMR/Uploader/biliwebapi.py`，不依赖它 |
 
 ---
 
