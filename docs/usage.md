@@ -304,7 +304,11 @@ executable_tools_path:
 dmr_engine_args: 
   # 选择组件
   # 可选组件： downloader（下载器）, render（渲染器）, uploader（上传器）, cleaner（清理器），webservice（WebUI服务，默认不启用）
-  enabled_plugins: ['downloader', 'render', 'uploader', 'cleaner']
+  # 注意：**列表顺序就是启动顺序**。cleaner 放最前是刻意的 —— 它是纯消费者（只删文件、
+  # 只记延迟清理队列），提前注册能保证 downloader/render/uploader 一开始干活就有地方
+  # 投递清理请求；放在最后会让启动瞬间它自己的清理回包因"尚未登记"被判成未知目标丢弃。
+  # 其余顺序有依赖：downloader 必须在 render 之前，uploader 必须在 render 之后。
+  enabled_plugins: ['cleaner', 'downloader', 'render', 'uploader']
   # 配置文件路径
   # 可设置为文件/文件夹列表
   config_path: ./configs

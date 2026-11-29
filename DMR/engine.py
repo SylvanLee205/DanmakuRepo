@@ -137,17 +137,37 @@ class DMREngine():
         else:
             self.logger.error(f'Unknown plugin {name}.')
             # raise Exception(f'Unknown plugin {name}.')
-        if self.stoped == False:
-            plugin.start()
-            self.logger.debug(f'Plugin {name} started.')
-        else:
-            self.logger.debug(f'Plugin {name} created.')
-        self.plugin_dict[name] = {
+            return
+
+        entry = {
             'class': plugin,
             'config': config,
             'send_queue': send_queue,
-            'status': 0 if self.stoped else 1,
+            'status': 0,
         }
+        # 2026-11-29 修（启动瞬间 Unknown target 'cleaner'）：**先登记，再 start()**。
+        #
+        # plugin.start() 会立刻派活，活干完的回包 target 就是插件自己的名字
+        # （Cleaner 的清理完成事件是 source='cleaner', target='cleaner'）。
+        # 旧写法是先 start() 再写 plugin_dict，于是这条回包在 _resolve_target()
+        # 里查不到 'cleaner' → 归为 unknown → 被静默丢弃：清理完成通知与状态回写
+        # 一起丢（生产日志 2026-11-29 21:46:26 丢的就是这一条）。
+        #
+        # 登记放在 start() 之前后，插件在"开始干活"那一刻就已经是可达目标，
+        # 回包不再依赖"注册早于干活"这种时序运气。
+        self.plugin_dict[name] = entry
+        if self.stoped == False:
+            try:
+                plugin.start()
+            except Exception:
+                # 启动失败就不要留在字典里冒充"可用目标"，否则后续消息会被
+                # 投进一个永远不会消费的队列，比直接丢弃更难查。
+                self.plugin_dict.pop(name, None)
+                raise
+            entry['status'] = 1
+            self.logger.debug(f'Plugin {name} started.')
+        else:
+            self.logger.debug(f'Plugin {name} created.')
 
     def add_task(self, taskname, config):
         send_queue = queue.Queue()

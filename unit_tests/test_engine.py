@@ -8,6 +8,7 @@ from __future__ import annotations
 import queue
 import threading
 import unittest
+from unittest import mock
 
 from unit_tests.support import DMRTestCase
 
@@ -283,6 +284,102 @@ class TestBareTasknameRouting(DMRTestCase):
         self.assertEqual(engine._resolve_target("replay/t1"), ("task", "t1"))
         self.assertEqual(engine._resolve_target("render"), ("plugin", "render"))
         self.assertEqual(engine._resolve_target("nobody"), ("unknown", "nobody"))
+
+
+class TestPluginRegistrationOrder(DMRTestCase):
+    """**插件必须在 ``start()`` 之前登记进 ``plugin_dict``**（2026-11-29 回归）。
+
+    生产事故：启动瞬间日志里出现
+        ``Unknown target 'cleaner'（source='cleaner', event='end'）消息已丢弃``
+
+    ``Cleaner.start()`` 会立刻把 ``pending_clean.json`` 里挂着的延迟清理重新派出去，
+    清理做完后回包 ``source='cleaner', target='cleaner'``。旧版 ``add_plugin`` 是
+    **先 start() 再写 plugin_dict**，这条回包到达时 ``_resolve_target()`` 查不到
+    ``'cleaner'``，于是归为 unknown 被静默丢弃 —— 清理完成的通知和状态回写都丢了。
+
+    修复：登记提到 start() 之前；插件在"开始干活"的那一刻就已是可达目标。
+    """
+
+    def _engine(self):
+        from DMR.engine import DMREngine
+
+        engine = DMREngine()
+        engine.recv_queue = queue.Queue()
+        self.addCleanup(setattr, engine, "stoped", True)
+        return engine
+
+    def test_plugin_in_dict_when_start_runs(self):
+        """start() 执行时，插件名必须已经能从 plugin_dict 查到。"""
+        engine = self._engine()
+        engine.stoped = False        # 只有引擎在跑，add_plugin 才会立刻 start()
+        seen = {}
+
+        class _Probe:
+            def __init__(self, pipe, **kwargs):
+                pass
+
+            def start(self):
+                seen["present"] = "cleaner" in engine.plugin_dict
+
+            def stop(self):
+                pass
+
+        with mock.patch("DMR.engine.Cleaner", _Probe):
+            engine.add_plugin("cleaner", {})
+
+        self.assertTrue(
+            seen.get("present"),
+            "start() 执行时插件必须已登记，否则它自己的回包会被判成 Unknown target",
+        )
+
+    def test_self_addressed_message_during_start_is_delivered(self):
+        """start() 里发给自己名字的消息，必须落进它自己的队列，而不是被丢弃。"""
+        import logging
+
+        from DMR.utils import PipeMessage
+
+        engine = self._engine()
+        engine.stoped = False
+
+        class _SelfTalk:
+            def __init__(self, pipe, **kwargs):
+                self.recv_queue = pipe[0]
+
+            def start(self):
+                self.recv_queue.put(
+                    PipeMessage(source="cleaner", target="cleaner", event="end")
+                )
+
+            def stop(self):
+                pass
+
+        errors: list[str] = []
+
+        class _Collect(logging.Handler):
+            def emit(self, record):
+                if record.levelno >= logging.ERROR:
+                    errors.append(record.getMessage())
+
+        handler = _Collect()
+        logger = logging.getLogger("DMR.engine")
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+
+        with mock.patch("DMR.engine.Cleaner", _SelfTalk):
+            engine.add_plugin("cleaner", {})
+
+        # cleaner.start() 已把回包放进 recv_queue；生产中由 _pipeRecvMonitor
+        # 取出转发，这里直接走同一条分发路径，避免和后台线程抢时序。
+        engine.pipeSend(engine.recv_queue.get_nowait())
+
+        self.assertFalse(
+            [e for e in errors if "Unknown target" in e],
+            f"start() 期间的回包被判成未知目标：{errors}",
+        )
+        self.assertEqual(
+            engine.plugin_dict["cleaner"]["send_queue"].qsize(), 1,
+            "清理完成回包应投递给 cleaner 自己的队列",
+        )
 
 
 if __name__ == "__main__":

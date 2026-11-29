@@ -2172,3 +2172,82 @@ SPS 的裁剪标志会偶尔变：`pic_width_in_mbs=68` 带裁剪算出 1080，�
   Onair 三态、过小分段清记录）
 - `check_undefined_names` / `check_critical_names` / `audit_configs` / `doctor`：全过
 - 01:45 空闲重启加载 `@7677ba4`；启动对账 `净化 0 / 中断 0 / 缺失 0 / 待恢复 0 / 错误 0`
+
+# 2026-11-29 晚 · 启动瞬间的 `Unknown target 'cleaner'`：插件注册时序
+
+## 现象
+
+开机后（21:46:26）日志里一条孤立错误，之后整晚再没出现：
+
+```
+[engine][error]: Unknown target 'cleaner'（source='cleaner', event='end'），消息已丢弃。
+```
+
+时间点在 `main.py` 起来后约 10 秒、各路任务开始录制之前。而 22:24 同样形态的
+清理事件（也是 `source='cleaner', target='cleaner'`）完全正常 —— 说明是**启动期
+的时序问题**，不是常驻故障，也解释了为什么它只在开机那次出现。
+
+## 真因：`add_plugin` 先 `start()`、后登记
+
+`DMREngine.add_plugin()` 旧顺序是：
+
+```python
+plugin.start()                      # ① 插件已经开始干活
+...
+self.plugin_dict[name] = {...}      # ② 这才登记成"可达目标"
+```
+
+`Cleaner.start()` 一上来就把 `logs/pending_clean.json` 里挂着的延迟清理重新派出去
+（`_rearm_pending`）。清理做完，回包是 `source='cleaner', target='cleaner'` ——
+它发给自己。那一刻 ② 还没执行，`_resolve_target()` 在 `plugin_dict` 里查不到
+`'cleaner'`，落进 `else` 分支记 error 并**丢弃**。
+
+丢的不只是一行日志：清理完成事件带着状态回写（`src_video → cleaned`）。
+丢一次，那条产物就停在原地，要等下一次启动对账才被捞回来 ——
+和 11-16 那批"状态停在 uploading/recorded"是同一类事故，只是触发窗口更窄。
+
+还有第二层因素：`enabled_plugins` 里 cleaner 排**最后**
+（`downloader, render, uploader, cleaner`），等于把"消费者最后才上线"写死在配置里。
+
+## 改法
+
+1. **`DMR/engine.py · add_plugin()`：先登记，再 `start()`。**
+   插件在"开始干活"那一刻就已经是可达目标，回包不再依赖"注册恰好早于干活"的时序运气。
+   顺带两处加固：
+   - 未知插件名的分支改成 `return`。原实现只 `logger.error` 就往下走，随后会拿
+     未定义的 `plugin` 去 `.start()`，真触发就是 `NameError`（一直没炸是因为配置
+     里从没写错过名字）。
+   - `start()` 抛异常时把登记回滚掉，不留"看着可用、实际没人消费"的假目标 ——
+     那种状态比直接丢弃更难查。
+2. **`DMR/Config/default.yml` + 本机 `configs/global.yml`：**
+   `enabled_plugins` 改为 `['cleaner', 'downloader', 'render', 'uploader']`。
+   cleaner 是纯消费者（只删文件、只写延迟队列，不依赖任何其他插件的输出），
+   提前注册没有副作用。
+
+其余相对顺序保持不变，各有依赖关系，别随手调：downloader 必须在 render 之前
+（渲染要读分段），uploader 必须在 render 之后（上传要读成品）。
+
+## 验证
+
+新增 2 个用例（`unit_tests/test_engine.py :: TestPluginRegistrationOrder`）：
+
+- `test_plugin_in_dict_when_start_runs` —— `start()` 执行的那一刻，名字必须已经
+  能从 `plugin_dict` 查到；
+- `test_self_addressed_message_during_start_is_delivered` —— 模拟 cleaner 在
+  `start()` 里发消息给自己，断言它落进 cleaner 自己的队列，且全程没有
+  `Unknown target` 级错误。
+
+结果：`unittest discover` **686 passed**（684 → +2）；
+`check_imports.py` / `check_undefined_names.py` 全过。
+
+## 顺带复核：21:44 开机后的自启与恢复
+
+- 自启链路正常：session 0 守护 `autostart_launch.py --boot-fallback 180`，
+  session 1 `main.py --quiet` 带窗口，`DMR_SessionWatch` 已执行，
+  `DMR_Boot` 保持运行态（兜底计时未触发 = 主路径正常）。
+- **重启前被打断的两场录制全部收尾干净**：uu萌 2 段、断尾人类 3 段，
+  artifact 全是 `uploaded` + `cleaned`，没有留下中间态。reconciler 这轮没问题。
+- 21:46 起陆续恢复录制；22:27:33 猫不懒「录制异常退出」，1 秒内自动起新分段
+  （`-222734-Part000`），上一段 39 分钟正常走完 渲染(183MB) → rclone 上传 →
+  挂 24h 延迟清理。故障转移符合设计，不是故障。
+- 22:37 羊村第一萌开播自动接入，当前 4 路在录。

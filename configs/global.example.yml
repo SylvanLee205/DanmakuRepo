@@ -30,7 +30,12 @@ executable_tools_path:
 # DMR引擎参数
 dmr_engine_args:
   # 选择组件
-  enabled_plugins: ['downloader', 'render', 'uploader', 'cleaner']
+  # 注意：**列表顺序就是启动顺序**。cleaner 放最前是刻意的 —— 它是纯消费者
+  # （只删文件、只记延迟清理队列），提前注册能保证 downloader/render/uploader
+  # 一开始干活就有地方投递清理请求；放在最后会让启动瞬间它自己的清理回包
+  # 因"尚未登记"被判成未知目标丢弃。
+  # 其余顺序有依赖：downloader 必须在 render 之前，uploader 必须在 render 之后。
+  enabled_plugins: ['cleaner', 'downloader', 'render', 'uploader']
   # 是否动态更新配置文件
   dynamic_config: True
   # 动态更新的配置文件路径

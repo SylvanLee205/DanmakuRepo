@@ -54,18 +54,21 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 684 个测试
+python -m unittest discover -s unit_tests -t .   :: 686 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
 ```
 
-## 当前状态（2026-11-29 01:50 快照，细节看 HANDOVER.md 第 2 节）
+## 当前状态（2026-11-29 22:45 快照，细节看 HANDOVER.md 第 2 节）
 
-- DMR + 守护进程运行中（11-29 01:45 由 `restart_when_idle` 重启，加载 `7677ba4`）
-- 任务配置 45 个（另有停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
+- DMR + 守护进程运行中（11-29 **21:46 开机自启**拉起；session 0 守护 + session 1 界面）
+- 当前 **4 路录制**中（断尾人类 / 最优解 / 猫不懒 / 羊村第一萌）
+- 任务配置 45 个（另有停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.25MB / 36 场次 / 163 产物
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
+- `enabled_plugins` 顺序是 `['cleaner', 'downloader', 'render', 'uploader']` —— 顺序=启动顺序，
+  cleaner 必须在前（它是纯消费者），downloader 在 render 前、uploader 在 render 后
 
 ## 未验证 / 待办（别当成已完成）
 

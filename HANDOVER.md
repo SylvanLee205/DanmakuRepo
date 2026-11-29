@@ -1,8 +1,8 @@
 # 交接文档 · DanmakuRepo（AI 接手请先读这一份）
 
-> 最后更新：**2026-11-29 01:50**（复审修复 19 条落地并重启生效；状态快照见第 2 节）
+> 最后更新：**2026-11-29 22:45**（修掉启动瞬间 `Unknown target 'cleaner'` 的插件注册时序；状态快照见第 2 节）
 >
-> 上一版：2026-11-16 17:10（审查报告 46 条全量修复）
+> 上一版：2026-11-29 01:50（复审修复 19 条落地并重启生效）
 >
 > 本文件是**给下一个接手者（尤其是 AI）**的入口。先读这一份，再按第 1 节指路读别的。
 > 读完能回答"这项目在干什么、现在什么状态、哪些事不能做、出事该查哪" = 交接完成。
@@ -49,22 +49,22 @@
 
 ---
 
-## 2. 当前状态快照（2026-11-29 01:45，复审修复后重启）
+## 2. 当前状态快照（2026-11-29 22:45，开机自启复核后）
 
 > **先读这段**。折叠块里是 11-16 / 11-09 的历史快照，数字已旧但结论仍成立。
 
 | 项 | 状态 |
 |---|---|
-| DMR 主进程 | 运行中（起于 **11-29 01:45 重启**，加载 `@7677ba4`；PID 5780/13268，现查 `tools/dmr-status.ps1`） |
-| 守护进程 | 运行中（`Start_Render.bat` 的守护循环，崩溃 10 秒后重拉） |
-| 正在录制 | 重启时无录制（守护判定空闲才动手） |
+| DMR 主进程 | 运行中（起于 **11-29 21:46 开机自启**；session 0 守护 PID 8032/8068，session 1 界面 PID 10864/10900，现查 `tools/dmr-status.ps1`） |
+| 守护进程 | 运行中（`DMR_Boot` 保持运行态，兜底计时未触发 = 主路径正常） |
+| 正在录制 | **4 路**（断尾人类 / 最优解 / 猫不懒 / 羊村第一萌）；21:46 起陆续恢复 |
 | 任务配置 | `configs/DMR-*.yml` 共 **45 个**（不入 git）；停用归档在 `configs/temp/` |
-| 状态库 | `logs/dmr_state.db` 1.2MB / 29 场次 / 143 产物 |
-| 磁盘 | F 盘 926G，用 288G（32%），剩 **640G** |
-| 测试 | `unittest discover` **684 passed**；`check_undefined_names` / `check_critical_names` / `audit_configs` / `doctor` 全过 |
+| 状态库 | `logs/dmr_state.db` 1.25MB / 36 场次 / 163 产物（cleaned 79 / uploaded 38 / missing 21 / skipped 21 / recording 4） |
+| 磁盘 | F 盘 926G，用 286G（31%），剩 **640G** |
+| 测试 | `unittest discover` **686 passed**；`check_undefined_names` / `check_critical_names` / `audit_configs` / `doctor` 全过 |
 | 工具 | `tools/` **58 个**（索引 `tools/README.md`） |
-| 启动对账 | 净化 0 / 中断 0 / 缺失 0 / 待恢复 0 / 错误 0（干净） |
-| 代码状态 | 录制期守护 + 渲染尺寸统一 + 复审修复 19 条，均已生效 |
+| 启动对账 | 重启前被打断的 2 场（uu萌 2 段、断尾人类 3 段）全部 `uploaded`+`cleaned`，无中间态 |
+| 代码状态 | 录制期守护 + 渲染尺寸统一 + 复审修复 19 条 + 插件注册时序修复，均已生效 |
 
 **2026-11-29 这轮修的是什么**（完整清单见 `docs/CHANGELOG.md` 顶部，动因见
 `docs/maintainer-log.md` 同日期一节）：一轮全仓复审提了约 20 条，逐条回源码核验后
@@ -257,6 +257,7 @@ main.py
 | 状态库 `artifacts.data` 解析报 `Invalid \escape` | 旧版拼路径时一条用 `\`、一条用 `\\`，JSON 里出现 `\v` 非法转义。`decode_payload` 有容错（按空载荷处理）**不会挡启动**，但那行记录的全部字段会被静默丢弃。修：`tools/fix_state_payload.py --apply`（实盘 53 条，全是终态，不影响生产） |
 | **看到"云端没有这个成品"就判定清理出问题 / 把"已上传"当删除前提** | 有「跳过上传」机制：`render_args.dmrender.skip_upload_rule` = 横屏必选 + (码率≥2500kbps 或 帧率≥40fps) 任一命中 → **三条里命中两条就整组不上传**（B站+网盘都不传）。配置写 `skip_min_matches: 1` 是因为横屏被排除在计数外，别误读成"命中一条"。`global.yml` 原文：**跳过上传不影响本地文件 —— 原视频照常按 clean_args 删，弹幕版永久留本地（不上传也不删）**。所以云端查不到 ≠ 该留着源视频；反过来把云端当硬门槛会让这批源文件永久滞留。`tools/audit_cloud.py` 已正确排除命中的文件，可参考它的 `should_skip_upload()` |
 | **磁盘越用越多，想缩短清理延迟 / 把弹幕版挪去冷存** | 弹幕版**永久留本地是用户硬性要求**（`tools/clean_confirmed_uploaded.py` 开头），缩短 `delay` 只影响原视频周转区，对增长无效。单调增长是预期行为。真风险是命中跳过上传的成品**只有本地一份、无云端备份** —— 该做异地备份，不是删本地。另：`clean_sources.py` 默认后悔期必须是 1440 分钟（24h），因为跳过上传的分段不产生上传事件、可能没进 `pending_clean.json`，队列防护兜不住 |
+| **开机日志里闪一条 `Unknown target 'cleaner'`，之后整晚不再出现** | 插件"先干活、后登记"：`Cleaner.start()` 会立刻重派 `pending_clean.json` 的延迟清理，回包 `target='cleaner'` 发给自己时它还没进 `plugin_dict` → 判未知目标丢弃，连带 `src_video → cleaned` 的状态回写一起丢（要等下次启动对账补回）。已改**先登记再 start()**，并把 cleaner 提到 `enabled_plugins` 最前。`enabled_plugins` 的其余顺序别乱调：downloader 在 render 前、uploader 在 render 后 |
 
 ---
 
