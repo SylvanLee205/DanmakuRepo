@@ -1,8 +1,8 @@
 # 交接文档 · DanmakuRepo（AI 接手请先读这一份）
 
-> 最后更新：**2026-11-29 22:45**（修掉启动瞬间 `Unknown target 'cleaner'` 的插件注册时序；状态快照见第 2 节）
+> 最后更新：**2026-12-02 03:35**（坑速查补一条系统层坑：启动文件夹里的未知扩展名会被 ShellExecute；状态快照见第 2 节）
 >
-> 上一版：2026-11-29 01:50（复审修复 19 条落地并重启生效）
+> 上一版：2026-11-29 22:45（修掉启动瞬间 `Unknown target 'cleaner'` 的插件注册时序）
 >
 > 本文件是**给下一个接手者（尤其是 AI）**的入口。先读这一份，再按第 1 节指路读别的。
 > 读完能回答"这项目在干什么、现在什么状态、哪些事不能做、出事该查哪" = 交接完成。
@@ -258,6 +258,7 @@ main.py
 | **看到"云端没有这个成品"就判定清理出问题 / 把"已上传"当删除前提** | 有「跳过上传」机制：`render_args.dmrender.skip_upload_rule` = 横屏必选 + (码率≥2500kbps 或 帧率≥40fps) 任一命中 → **三条里命中两条就整组不上传**（B站+网盘都不传）。配置写 `skip_min_matches: 1` 是因为横屏被排除在计数外，别误读成"命中一条"。`global.yml` 原文：**跳过上传不影响本地文件 —— 原视频照常按 clean_args 删，弹幕版永久留本地（不上传也不删）**。所以云端查不到 ≠ 该留着源视频；反过来把云端当硬门槛会让这批源文件永久滞留。`tools/audit_cloud.py` 已正确排除命中的文件，可参考它的 `should_skip_upload()` |
 | **磁盘越用越多，想缩短清理延迟 / 把弹幕版挪去冷存** | 弹幕版**永久留本地是用户硬性要求**（`tools/clean_confirmed_uploaded.py` 开头），缩短 `delay` 只影响原视频周转区，对增长无效。单调增长是预期行为。真风险是命中跳过上传的成品**只有本地一份、无云端备份** —— 该做异地备份，不是删本地。另：`clean_sources.py` 默认后悔期必须是 1440 分钟（24h），因为跳过上传的分段不产生上传事件、可能没进 `pending_clean.json`，队列防护兜不住 |
 | **开机日志里闪一条 `Unknown target 'cleaner'`，之后整晚不再出现** | 插件"先干活、后登记"：`Cleaner.start()` 会立刻重派 `pending_clean.json` 的延迟清理，回包 `target='cleaner'` 发给自己时它还没进 `plugin_dict` → 判未知目标丢弃，连带 `src_video → cleaned` 的状态回写一起丢（要等下次启动对账补回）。已改**先登记再 start()**，并把 cleaner 提到 `enabled_plugins` 最前。`enabled_plugins` 的其余顺序别乱调：downloader 在 render 前、uploader 在 render 后 |
+| **开机后某个「已禁用」的启动项被无关程序反复打开（实测：Zed 打开 `Tailscale.lnk.disabled`），每次登录重演** | 资源管理器处理启动文件夹时会对其中**每个文件**做一次 ShellExecute，**不只看 `.lnk`**。把 `Tailscale.lnk` 原地改名成 `.lnk.disabled` 后，未知扩展名落到 `HKCR\Unknown\shell\open\command` = `OpenWith.exe %1`，再叠加 `HKCU\...\Explorer\FileExts\.disabled\OpenWithList` 里记着的 `Zed.exe`，于是无人值守也能被拉起（Zed 日志 `Binary files are not supported`）。**禁用启动项不要原地改名**：移出启动文件夹（现备份在 `C:\ProgramData\Tailscale\keepalive\Startup-backup\`）并删掉对应的 `FileExts\<ext>` 键。**启动文件夹里只应出现 `.lnk` / `.cmd` / `.exe` / `.bat`** |
 
 ---
 

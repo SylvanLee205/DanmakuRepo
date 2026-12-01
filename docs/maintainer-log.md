@@ -2251,3 +2251,67 @@ self.plugin_dict[name] = {...}      # ② 这才登记成"可达目标"
   （`-222734-Part000`），上一段 39 分钟正常走完 渲染(183MB) → rclone 上传 →
   挂 24h 延迟清理。故障转移符合设计，不是故障。
 - 22:37 羊村第一萌开播自动接入，当前 4 路在录。
+
+# 2026-12-02 凌晨 · 启动文件夹里的 `.lnk.disabled` 被 Zed 反复打开
+
+系统层问题，不改代码，但根因正好落在「自启链路」这块，记下来免得下次再犯。
+
+## 现象
+
+重启（02:53:19 开机 / 02:53:36 自动登录）后约两分钟，Zed 被拉起来，窗口标题
+`Tailscale.lnk.disabled — Tailscale.lnk.disabled`，关掉后下次登录又出现。
+
+## 真因：改名不等于禁用
+
+11-29 为挡掉重复拉起托盘，把 `C:/ProgramData/Microsoft/Windows/Start Menu\Programs\StartUp\Tailscale.lnk`
+**原地改名**为 `Tailscale.lnk.disabled`。这里有两层误解：
+
+1. **资源管理器处理启动文件夹时，对其中的每个文件都做一次 ShellExecute**，
+   并不按扩展名过滤。`.lnk` 会解析执行，`.disabled` 则是「未知类型」，照样被 ShellExecute。
+2. 未知类型走 `HKCR\Unknown\shell\open\command` = `OpenWith.exe %1`；而
+   `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.disabled\OpenWithList`
+   里记着 `a = Zed.exe / MRUList = a`（历史上有人在这个「打开方式」里选过一次 Zed），
+   于是**无人值守**也会直接交给 Zed，弹出 `Binary files are not supported`。
+
+证据链：
+
+- Zed 启动日志 `%LOCALAPPDATA%\Zed\logs\Zed.log`
+  `WARN [workspace] Failed to open a project item: ... Tailscale.lnk.disabled: Binary files are not supported`；
+- Zed 进程命令行就是那个完整路径，父进程已退出；
+- 开机 → 登录 → 处理启动项的时间点严丝合缝（02:53:19 → 02:53:36 → 02:55:34）。
+
+每次登录都会重跑一遍启动文件夹，所以表现为「一直闪」。
+
+## 修法
+
+1. 文件移出启动文件夹 → `C:/ProgramData/Tailscale/keepalive/Startup-backup/Tailscale.lnk.bak`
+   （保留原件可回溯，位置不在 Startup 下，不会被处理）；
+2. 删除 `HKCU\...\Explorer\FileExts\.disabled`（清掉「交给 Zed」的记忆）；
+3. 关闭误启动的 Zed 实例（当时只挂着那个打不开的文件，无未保存内容）。
+
+托盘拉起本来就有 `Tailscale TrayGuard`（登录触发 + 每 5 分钟，直接调 `tailscale-ipn.exe`），
+**不依赖任何启动快捷方式**，所以删掉无副作用。修完 `tailscaled` / `tailscale-ipn` 正常，
+注册表 `Run` / `RunOnce` 无残留引用。
+
+## 教训
+
+- **禁用启动项不要原地改名**，尤其不要改成未知扩展名。正确做法是移出启动文件夹，
+  或改名后仍保留 `.lnk` 后缀再移走。
+- **启动文件夹里只应放 `.lnk` / `.cmd` / `.exe` / `.bat`**。本项目自己的 `DMR_AutoUp.cmd`
+  是 `.cmd`，安全；`desktop.ini` 也被资源管理器特殊处理，不受影响。
+- 同类风险：`configs/temp/` 那种「改名归档」在启动文件夹里不成立 —— 文件夹语义不同。
+
+## 顺带确认：插件注册时序修复已生效
+
+本次重启（02:53:19）是新代码第一次跑，启动日志：
+
+```
+02:54:02 Plugin cleaner started.      ← 第一个
+02:54:02 Plugin downloader started.
+02:54:02 Plugin render started.
+02:54:02 Plugin uploader started.
+```
+
+`Unknown target` 出现 **0 次**（修复前每次开机必有一条），与 11-29 的改动预期一致。
+启动期唯一告警是 `产物 8ba69767:src_video:1 不满足恢复条件（文件大小未知）→ 标记 failed`，
+即本次重启截断的那段录制，属预期（不到 30MB 不做恢复尝试）。
