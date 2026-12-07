@@ -8,6 +8,51 @@
 
 ---
 
+## 审查修复批次：任务丢失、清理中断与孤儿进程（2026-12-07）
+
+一轮运行态体检 + 全仓代码审查后，**确认并修复 6 条**、**判定误报 2 条**。
+全部改动通过 **691** 个单元测试（基线未变）。
+
+修复的 6 条：
+
+- **空文件列表不再静默丢任务** —— 上传任务若 `files` 为空，原来会抛 `IndexError`
+  被消息线程吞掉：任务既不进上传队列、也不进"待重试"清单，那些产物**永远不会被重传、
+  也永远不会被清理**，只是悄悄占着磁盘。现在显式判定并打 error 日志，标明来源与请求号。
+- **任务启动失败会回滚登记** —— `engine.add_task` 原来在 `task.start()` 抛异常时
+  仍把任务留在 `task_dict` 且标记为已启动，于是这个任务名会一直是个"可达目标"，
+  发给它的消息被投进一个永远没人消费的队列（比直接丢弃更难查）。现在与 `add_plugin`
+  一样回滚。
+- **清理规则缺字段不再拖垮全局** —— `_check_for_clean` 是全量遍历所有分组的，
+  原来 `arg['method']` / `arg['delay']` 是裸下标，**任何一个分组配置写漏字段就会
+  KeyError 中断整轮清理**，后面的分组全部不再清理。现在缺字段按默认值兜底并打警告。
+- **引擎停止时的遍历竞态** —— `engine.stop()` 遍历 `plugin_dict.keys()` 未做快照，
+  并发 `add_plugin` 会 `RuntimeError: dictionary changed size during iteration`
+  （上传器一侧同类问题早已修过，这里漏了）。改为快照遍历。
+- **上传子进程不再变孤儿** —— `call_subprocess` 的 `finally` 原来只注销登记、不管子进程，
+  当 `wait()` 抛的是超时以外的异常（线程被中断、上层放弃）时，rclone 会继续跑成孤儿：
+  继续占带宽，而 DMR 已判它失败并可能重试 → 重复上传。现在统一 kill 并 wait 回收句柄。
+- **状态库备份回退路径补上 WAL** —— `tools/fix_stuck_artifacts.py` 与
+  `tools/fix_state_payload.py` 优先用 SQLite 在线备份 API（这条路径本来就安全），
+  但回退到 `shutil.copy2` 时只拷 `.db`：WAL 模式下最新数据在 `-wal` 里，
+  拿到的是上次 checkpoint 的旧状态。现在回退会连 `-wal`/`-shm` 一起拷，**拷不齐就中止，
+  不带着坏备份去改库**。
+
+判定误报的 2 条（不改，留档以免后人重犯）：
+
+- **`src_video_pre` 的重复清理不是 bug** —— 曾照搬 `src_video` 的写法给它加
+  `status != 'cleaned'` 防重，**这是错的**：单测
+  `test_w_srcpre_cleans_replaced_original_when_cleaning_src_video` 明确要求
+  「已标 cleaned 也要随 `src_video` 一并清理」，因为它是**被替代**的原始流，
+  跳过就会永久滞留磁盘（与历史上 42.9 GB 源视频滞留同一类）。代价是同一路径可能被
+  重复提交删除，Cleaner 侧幂等、仅产生日志噪音，属既定取舍。
+- **「生产环境缺 fontTools / 双实例僵死」是误判** —— `.venv\Scripts\python.exe`
+  在 Windows 上是 launcher stub，会再拉起基础解释器，**stub + 真身是同一个实例的
+  两个进程**（内存小、零 CPU 属正常等待）。主进程加载的模块全部来自
+  `.venv\Lib\site-packages`，环境正常。**判断 Python 环境要看模块实际加载路径，
+  不能看命令行里的 exe 路径。**
+
+---
+
 ## 启动噪音修复：`Unknown target 'cleaner'`（2026-11-29 晚）
 
 开机日志里会闪一条 `Unknown target 'cleaner' ... 消息已丢弃`，之后整晚不再出现。

@@ -382,5 +382,67 @@ class TestPluginRegistrationOrder(DMRTestCase):
         )
 
 
+class TestTaskStartRollback(DMRTestCase):
+    """**任务启动失败必须回滚登记**（2026-12-07 回归）。
+
+    旧实现里 ``add_task`` 先把条目写进 ``task_dict``（status 直接算成已启动），
+    再调 ``task.start()``。一旦 ``start()`` 抛异常，条目就留在字典里成了"可达目标"：
+    之后发给这个任务名的消息会被投进一个**永远没人消费**的队列 —— 既不报错也不丢失，
+    比直接丢弃更难查。``add_plugin`` 早就有同样的回滚，这里是漏改。
+    """
+
+    def _engine(self):
+        from DMR.engine import DMREngine
+
+        engine = DMREngine()
+        engine.recv_queue = queue.Queue()
+        self.addCleanup(setattr, engine, "stoped", True)
+        return engine
+
+    def test_task_start_failure_rolls_back(self):
+        engine = self._engine()
+        engine.stoped = False
+
+        class _Boom:
+            def __init__(self, name, config, pipe):
+                pass
+
+            def start(self):
+                raise RuntimeError("boom")
+
+            def stop(self):
+                pass
+
+        with mock.patch("DMR.engine.ReplayTask", _Boom):
+            with self.assertRaises(RuntimeError):
+                engine.add_task("t1", {})
+
+        self.assertNotIn(
+            "t1", engine.task_dict,
+            "启动失败的任务不能留在 task_dict，否则消息会投进无人消费的队列",
+        )
+
+    def test_task_in_dict_when_start_runs(self):
+        """正常路径：start() 执行时任务名必须已经登记（与插件同一约定）。"""
+        engine = self._engine()
+        engine.stoped = False
+        seen = {}
+
+        class _Probe:
+            def __init__(self, name, config, pipe):
+                pass
+
+            def start(self):
+                seen["present"] = "t2" in engine.task_dict
+
+            def stop(self):
+                pass
+
+        with mock.patch("DMR.engine.ReplayTask", _Probe):
+            engine.add_task("t2", {})
+
+        self.assertTrue(seen.get("present"), "start() 执行时任务必须已登记")
+
+
 if __name__ == "__main__":
     unittest.main()

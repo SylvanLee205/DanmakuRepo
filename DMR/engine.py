@@ -179,7 +179,15 @@ class DMREngine():
             'status': 0 if self.stoped else 1,
         }
         if self.stoped == False:
-            task.start()
+            # ⚠️ 2026-12-07 修（审查 P2）：与 add_plugin 同样的启动失败回滚。
+            #    原来 task.start() 抛异常时，条目已经写进 task_dict 且 status=1，
+            #    于是这个任务名会一直是个"可达目标"：发往它的消息被投进一个
+            #    永远没人消费的队列，比直接丢弃更难查。
+            try:
+                task.start()
+            except Exception:
+                self.task_dict.pop(taskname, None)
+                raise
             self.pipeSend(PipeMessage('engine', f'replay/{taskname}', 'ready'))
             self.logger.debug(f'Task {taskname} started.')
         else:
@@ -198,7 +206,7 @@ class DMREngine():
         self.stoped = True
         for taskname in list(self.task_dict.keys()):
             self.del_task(taskname)
-        for name in self.plugin_dict.keys():
+        for name in list(self.plugin_dict.keys()):
             try:
                 self.plugin_dict[name]['class'].stop()
             except Exception as e:

@@ -61,7 +61,7 @@
 | 任务配置 | `configs/DMR-*.yml` 共 **45 个**（不入 git）；停用归档在 `configs/temp/` |
 | 状态库 | `logs/dmr_state.db` 1.25MB / 36 场次 / 163 产物（cleaned 79 / uploaded 38 / missing 21 / skipped 21 / recording 4） |
 | 磁盘 | F 盘 926G，用 286G（31%），剩 **640G** |
-| 测试 | `unittest discover` **686 passed**；`check_undefined_names` / `check_critical_names` / `audit_configs` / `doctor` 全过 |
+| 测试 | `unittest discover` **691 passed**；`check_undefined_names` / `check_critical_names` / `audit_configs` / `doctor` 全过 |
 | 工具 | `tools/` **58 个**（索引 `tools/README.md`） |
 | 启动对账 | 重启前被打断的 2 场（uu萌 2 段、断尾人类 3 段）全部 `uploaded`+`cleaned`，无中间态 |
 | 代码状态 | 录制期守护 + 渲染尺寸统一 + 复审修复 19 条 + 插件注册时序修复，均已生效 |

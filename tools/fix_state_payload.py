@@ -146,7 +146,19 @@ def main():
     except Exception:                                            # noqa: BLE001
         pass
     if not _bak_ok:
-        shutil.copy2(opt.db, bak)
+        # ⚠️ 2026-12-07 修（审查）：同 fix_stuck_artifacts —— 回退拷贝必须带上
+        #    -wal / -shm，否则备份只是上次 checkpoint 的旧状态；拷不齐就中止。
+        try:
+            shutil.copy2(opt.db, bak)
+            for _suffix in ('-wal', '-shm'):
+                _side = f'{opt.db}{_suffix}'
+                if os.path.exists(_side):
+                    shutil.copy2(_side, f'{bak}{_suffix}')
+            print('  ⚠️ 在线备份不可用，已回退为文件拷贝（含 -wal/-shm）。')
+        except Exception as e:                                    # noqa: BLE001
+            print(f'  ❌ 备份失败（{e}），已中止，未做任何写库操作。')
+            con.close()
+            return 1
     print(f'\n  已备份状态库 → {bak}')
 
     for aid, kind, state, fixed in targets:

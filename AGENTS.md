@@ -54,7 +54,7 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 686 个测试
+python -m unittest discover -s unit_tests -t .   :: 691 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）

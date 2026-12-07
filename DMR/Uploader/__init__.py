@@ -239,7 +239,18 @@ class Uploader():
     def add_task(self, msg:PipeMessage):
         with self._lock:
             config = msg.data
-            file = config.get('files')[0]
+            # ⚠️ 2026-12-07 修（审查 P2）：原来是 ``config.get('files')[0]``，
+            #    files 为空列表/None 时抛 IndexError/TypeError，被 _pipeRecvMonitor
+            #    的 except 吞掉 → 任务既不进 upload_tasks、也不进 failed_tasks，
+            #    那些产物**永远不会重传、也永远不会被清理**（静默堆积）。
+            #    现在显式判定并留 error 日志，便于定位是谁发的空任务。
+            files_cfg = (config or {}).get('files') or []
+            if not files_cfg:
+                self.logger.error(
+                    f'上传任务缺少文件列表，已丢弃（source={msg.source!r}, '
+                    f'request_id={msg.request_id!r}, upload_group={(config or {}).get("upload_group")!r}）')
+                return
+            file = files_cfg[0]
             stream_queue = None
             if hasattr(file, 'stream_queue') and file.stream_queue is not None:
                 stream_queue = file.stream_queue
@@ -250,7 +261,7 @@ class Uploader():
                 'upload_group': config.get('upload_group'),
                 'engine': config.get('engine', 'biliuprs'),
                 'args': config.get('args', {}),
-                'files': config.get('files'),
+                'files': files_cfg,
                 'stream_queue': stream_queue,
                 # 'config': config,
                 'status': 'waiting',

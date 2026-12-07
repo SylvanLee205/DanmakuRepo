@@ -143,7 +143,20 @@ def main():
     except Exception:                                            # noqa: BLE001
         pass
     if not _bak_ok:
-        shutil.copy2(opt.db, bak)
+        # ⚠️ 2026-12-07 修（审查）：回退到文件拷贝时**必须连 -wal / -shm 一起拷**。
+        #    WAL 模式下最新数据在 -wal 里，只拷 .db 拿到的是上次 checkpoint 的旧状态，
+        #    真按它恢复会丢掉这段时间的全部记录。拷不齐就中止，绝不带着坏备份改库。
+        try:
+            shutil.copy2(opt.db, bak)
+            for _suffix in ('-wal', '-shm'):
+                _side = f'{opt.db}{_suffix}'
+                if os.path.exists(_side):
+                    shutil.copy2(_side, f'{bak}{_suffix}')
+            print('  ⚠️ 在线备份不可用，已回退为文件拷贝（含 -wal/-shm）。')
+        except Exception as e:                                    # noqa: BLE001
+            print(f'  ❌ 备份失败（{e}），已中止，未做任何写库操作。')
+            con.close()
+            return 1
     print(f'  已备份状态库 → {bak}')
 
     now = int(time.time())

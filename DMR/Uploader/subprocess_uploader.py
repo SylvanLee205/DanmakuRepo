@@ -211,6 +211,17 @@ class SubprocessUploader:
                 proc.kill()
                 message = f'{cmds[0]} 超时（{timeout}s）被终止: {self._tail(logfile)}'
             finally:
+                # ⚠️ 2026-12-07 修（审查 P2）：原来只 pop 登记、不管子进程死活。
+                #    wait() 若抛的是 TimeoutExpired 之外的异常（KeyboardInterrupt /
+                #    线程被中断 / 上层主动放弃），子进程会继续跑成孤儿：继续占着
+                #    带宽上传，而 DMR 那边已经判它失败并可能重试 → 重复上传。
+                #    这里统一收尾：还活着就 kill，并 wait 一下让句柄立刻释放。
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception as e:                        # noqa: BLE001
+                        self.logger.debug(f'回收上传子进程 {proc.pid} 失败: {e}')
                 self.procs.pop(proc.pid, None)
             return status, message
 

@@ -1659,6 +1659,16 @@ class LiveEvents(BaseEvents):
                                     self._sync_artifact(group_id, 'src_video', self._seg_no(group_id, 'src_video', idx),
                                                         state=ArtifactState.CLEANED)
                             # 判断是否需要清理源文件（转码前）
+                            # ⚠️ 2026-12-07 复审订正：审查时我曾给这里加 `status != 'cleaned'`
+                            #    防重（照搬上面 src_video 的写法），**这是错的**，已撤销。
+                            #    unit_tests/test_liveevents.py::
+                            #    test_w_srcpre_cleans_replaced_original_when_cleaning_src_video
+                            #    明确断言「status=cleaned 时仍要一并清理」—— 因为 src_video_pre
+                            #    是**被 src_video 替代**的原始流，它的删除必须跟着 src_video 走，
+                            #    不能因为自己曾标过 cleaned 就跳过，否则原始流会永久滞留磁盘
+                            #    （与历史上 42.9 GB 源视频滞留同一类问题）。
+                            #    代价是同一路径可能被重复提交删除（Cleaner 侧幂等，仅产生日志噪音），
+                            #    属于既定取舍，不在本轮改动范围。
                             if vtype == 'src_video' and arg.get('w_srcpre', True) == True and video_state['src_video_pre']['file'] is not None:
                                 files.append(video_state['src_video_pre']['file'])
                                 self.state_dict[group_id][idx]['src_video_pre']['status'] = 'cleaned'
@@ -1669,6 +1679,20 @@ class LiveEvents(BaseEvents):
                             if not files:
                                 continue
 
+                            # ⚠️ 2026-12-07 修（审查 P2）：原来写 arg['method'] / arg['delay']，
+                            #    任一字段缺失就 KeyError，而 _check_for_clean 是**全量遍历所有分组**
+                            #    的 —— 一个分组配置写漏，整轮清理直接中断，后面所有分组都不再清理。
+                            #    改成 .get 兜底 + warning，缺字段不再拖垮全局。
+                            _method = arg.get('method')
+                            if not _method:
+                                _method = 'delete'
+                                self.logger.warning(
+                                    f'{self.name}: clean_args 缺少 method 字段，默认按 delete 处理: {clean_file_types}')
+                            _delay = arg.get('delay')
+                            if _delay is None:
+                                _delay = 0
+                                self.logger.warning(
+                                    f'{self.name}: clean_args 缺少 delay 字段，默认立即清理: {clean_file_types}')
                             clean_msg = PipeMessage(
                                 source=self.name,
                                 target='cleaner',
@@ -1677,8 +1701,8 @@ class LiveEvents(BaseEvents):
                                 data={
                                     'taskname': self.name,
                                     'files': files,
-                                    'method': arg['method'],
-                                    'delay': arg['delay'],
+                                    'method': _method,
+                                    'delay': _delay,
                                     'args': arg,
                                 }
                             )
