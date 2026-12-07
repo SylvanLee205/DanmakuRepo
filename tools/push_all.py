@@ -62,10 +62,15 @@ FULL_REMOTE = 'full'
 
 # 公开仓库**独有**、开发主干里没有的文件。
 # 这些是 v5 基线带过来的发布脚手架和示例配置，同步时绝不能删。
+#
+# ⚠️ 2026-12-07：示例配置从 `configs/temp/` 挪到 `configs/` 根下。
+#    `configs/temp/` 是**本地私有**用途 —— 把暂时不录的项目拖进去，
+#    让程序以为这些任务被去掉了（任务发现会同时扫 configs/ 和 configs/temp/）。
+#    这个目录不该出现在公开树里，否则别人克隆下来会以为那是官方示例位置。
 PUBLIC_EXTRAS = {
     'configs/global.example.yml',
-    'configs/temp/example-直播录制.yml',
-    'configs/temp/example-视频下载.yml',
+    'configs/example-直播录制.yml',
+    'configs/example-视频下载.yml',
     'notify_content.txt',
     'notify_title.txt',
     'tools/create_release.py',
