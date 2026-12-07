@@ -1,0 +1,38 @@
+# DMR 录制任务示例 —— 视频下载（回放 / 合集 / UP 主主页）
+#
+# 与直播录制一样：这里只写「要下什么、放到哪」，其余由 configs/global.yml 全局调控。
+#
+# output_name 的写法取决于下载类型：
+#   · B 站 UP 主主页（https://space.bilibili.com/<mid>）→ 可用关键字，如 {STREAMER.NAME}-{TITLE}
+#   · B 站合集 / 播放列表                              → 用 yutto 输出格式，如 {title}/{name}
+#   · 其他平台（yt-dlp）                               → 用 yt-dlp 模板，如 '%(title)s.%(ext)s'
+#   · 留空（~）                                        → 默认「视频标题.扩展名」
+# 详见 https://github.com/yutto-dev/yutto
+
+common_event_args:
+  auto_render: True       # 下载完自动渲染弹幕版
+  auto_upload: True       # 自动上传到网盘
+  auto_clean: False       # 下载类任务一般不清理，源文件留着
+  auto_transcode: False
+
+download_args:
+  dltype: videos
+  # 要下载的链接：UP 主主页 / 播放列表 / 合集等
+  url: 'https://space.bilibili.com/123456'
+  output_dir: ./直播回放/原视频/示例合集
+  output_name: ~
+  # 下载引擎：留空则 B 站用 yutto、其他平台用 yt-dlp
+  engine: ~
+  # 画质：留空取可用的最高画质
+  quality: ~
+  # B 站不登录只能下 480P；登录但非大会员只能 1080P30
+  account: bilibili
+  # 起始时间（'YYYY-MM-DD HH:MM:SS'）：留空则从当前时间起，只下之后的新视频
+  start_time: ~
+  # 是否下载弹幕 / 字幕（仅 B 站有效）
+  danmaku: False
+  subtitle: False
+  # 每隔多少秒检测一次是否有新视频
+  check_interval: 600
+  # 单次下载超时（秒），超过会被强制终止
+  subprocess_timeout: 86400

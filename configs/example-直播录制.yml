@@ -1,0 +1,27 @@
+# DMR 录制任务示例 —— 直播录制
+#
+# 这就是 tools/add_room.py（双击 Add_Room.bat）添加主播时生成的文件格式。
+#
+# 本项目与上游最大的配置差异：**单任务文件只写「直播间地址 + 输出目录」**，
+# 渲染 / 上传 / 清理 / 转码的细节全部由 configs/global.yml 全局调控，
+# 所以这里不需要重复上游那一百多行参数。
+#
+# 想看全部可用参数与踩坑说明 → configs/global.example.yml（有逐项注释）
+# 想看上游原始大全         → https://github.com/SmallPeaches/DanmakuRender
+
+common_event_args:
+  auto_render: True       # 录制完自动渲染弹幕版
+  auto_upload: True       # 自动上传到网盘
+  auto_clean: True        # 自动清理源视频（弹幕版永不清理，见 global.yml 说明）
+  auto_transcode: False   # 原视频是否先转码
+
+download_args:
+  dltype: live
+  # 换成主播的直播间地址（抖音 / 斗鱼 / 虎牙 / B 站 / YouTube / Twitch 均可）
+  url: 'https://live.douyin.com/123456789'
+  # 录制输出目录，按主播分文件夹
+  output_dir: ./直播回放/原视频/示例主播
+  # 文件名格式：主播名-年月日时分
+  # ⚠️ 不能含冒号、斜杠等 Windows 非法字符
+  # ⚠️ 主播名含 emoji 时，网盘侧会自动清洗远程文件名，本地文件名保持不变
+  output_name: '{STREAMER.NAME}-{CTIME.YEAR}年{CTIME.MONTH:02d}月{CTIME.DAY:02d}日{CTIME.HOUR:02d}点{CTIME.MINUTE:02d}分'
