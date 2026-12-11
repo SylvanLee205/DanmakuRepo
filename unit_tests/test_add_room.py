@@ -150,5 +150,90 @@ class TestConfigTemplate(unittest.TestCase):
             self.assertIn(ch, self.m.BAD_CHARS, 'BAD_CHARS 漏了 %r' % ch)
 
 
+class TestShareTextNoFalsePositive(unittest.TestCase):
+    """真实抖音分享文本不得产生假房间号。
+
+    ★ 2026-12-09：用户实测一条分享文本，原实现吐出 **5 个假房间号**。
+    根因是兜底分支用 ``(?<!\\d)(\\d{8,})(?!\\d)`` 扫全文，把短链展开后的
+    ``ug_share_id`` / ``from_request_id`` / ``bcm_share_id`` 全当成房间号，
+    而且 ``%22``（URL 编码的引号）会粘到后面的数字上一起匹配。
+
+    这些用例全部走 ``resolve=False``（不发网络请求），
+    只验证"没有 URL 时不猜数字"这件事。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_module()
+
+    def test_share_text_without_url_yields_nothing(self):
+        """分享文案里只有说明文字 + 短链（不解析）→ 不能瞎猜。"""
+        text = ('8- #在抖音，记录美好生活#【yan🐑】正在直播，来和我一起支持Ta吧。'
+                '复制下方链接，打开【抖音】，直接观看直播！ '
+                'https://v.douyin.com/fRTxTA9pTtI/ 2@3.com :9pm')
+        self.assertEqual(self.m.extract_web_rids(text, resolve=False), [])
+
+    def test_noise_numbers_not_treated_as_rid(self):
+        """短链 id、ug_share_id 片段这类噪声不得被当成房间号。"""
+        text = '7717316281631804175 227717319130612973833 67558840 1796828389836'
+        ids = self.m.extract_web_rids(text, resolve=False)
+        # 只有"整段 token 全是数字"的才入选，且长度需在区间内
+        for rid in ids:
+            self.assertTrue(rid.isdigit(), '房间号必须是纯数字: %r' % rid)
+            self.assertLessEqual(len(rid), self.m.RID_MAX_LEN,
+                                 '超长数字串不可能是 web_rid: %r' % rid)
+
+    def test_punctuation_wrapped_number_ok(self):
+        """首尾带标点的纯房间号要能认出来。"""
+        self.assertEqual(self.m.extract_web_rids('123456789012', resolve=False),
+                         ['123456789012'])
+        self.assertEqual(self.m.extract_web_rids('(123456789012)', resolve=False),
+                         ['123456789012'])
+
+    def test_short_token_rejected(self):
+        """太短的纯数字（如 8、22）不该被当成房间号。"""
+        self.assertEqual(self.m.extract_web_rids('8 22 ab', resolve=False), [])
+
+
+class TestWebRidExtraction(unittest.TestCase):
+    """web_rid 提取的正则与字段名（不联网，只验证解析层）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = load_module()
+
+    def test_webrid_regex_matches_camel_case(self):
+        """页面里字段名是 ``webRid``（驼峰），不是 ``web_rid``。"""
+        html = '{"owner":{"id":7676446584289281000,"shortId":41450265745,' \
+               '"nickname":"yan","webRid":"536221292683"}}'
+        self.assertEqual(self.m.RE_WEBRID_JSON.search(html).group(1),
+                         '536221292683')
+
+    def test_webrid_regex_matches_escaped_json(self):
+        """reflow 页里的 JSON 是 ``\\"`` 转义的，还原后必须仍能匹配。"""
+        escaped = r'{\"webRid\":\"536221292683\"}'
+        html = escaped.replace('\\"', '"')
+        self.assertEqual(self.m.RE_WEBRID_JSON.search(html).group(1),
+                         '536221292683')
+
+    def test_live_url_path_is_web_rid(self):
+        """live.douyin.com/<rid> 的路径就是 web_rid，不需要抓页面。"""
+        hits = self.m.RE_LIVE_RID.findall('https://live.douyin.com/123456789012')
+        self.assertEqual(hits, ['123456789012'])
+
+    def test_reflow_url_detected(self):
+        """短链跳转后的 reflow 地址要能被识别出来（需再抓页面）。"""
+        url = ('https://webcast.amemv.com/douyin/webcast/reflow/'
+               '7717316281631804175?iid=MS4wLjABAAAA')
+        m = self.m.RE_REFLOW_URL.search(url)
+        self.assertIsNotNone(m, 'reflow 链接未被识别')
+        self.assertEqual(m.group(1), '7717316281631804175')
+
+    def test_mobile_ua_defined(self):
+        """必须用移动端 UA —— 桌面 UA 拿不到 reflow 页的 webRid。"""
+        self.assertIn('iPhone', self.m.UA_MOBILE,
+                      '抓 webRid 必须用移动端 UA，桌面 UA 取不到内嵌数据')
+
+
 if __name__ == '__main__':
     unittest.main()

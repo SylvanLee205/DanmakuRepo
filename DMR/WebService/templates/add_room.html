@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="card">
+    <h2>加主播</h2>
+    <p style="color:#888; font-size:0.9em; margin-top:-8px;">
+        把抖音的「分享 → 复制链接」整段粘进来就行。支持分享文案、
+        <code>v.douyin.com</code> 短链、直播间链接、纯房间号，一次可加多个。
+    </p>
+
+    <form method="post" action="{{ url_for('add_room') }}">
+        <textarea name="text" rows="5" placeholder="粘贴抖音分享内容，例如：
+8- #在抖音，记录美好生活#【yan🐑】正在直播…
+https://v.douyin.com/xxxxxx/">{{ raw }}</textarea>
+        <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap;">
+            <button type="submit" name="action" value="preview"
+                    class="btn-secondary">先预览</button>
+            <button type="submit" name="action" value="write">直接添加</button>
+        </div>
+    </form>
+</div>
+
+{% if previews %}
+<div class="card">
+    <h2>{{ '添加结果' if wrote else '预览' }}</h2>
+    <div class="table-scroll">
+    <table>
+        <thead>
+            <tr>
+                <th>主播</th>
+                <th>房间号</th>
+                <th>状态</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for p in previews %}
+            <tr>
+                <td>
+                    {{ p.name or '（未取到，将用房间号做文件名）' }}
+                </td>
+                <td><code>{{ p.rid }}</code></td>
+                <td>
+                    {% if p.written %}
+                        <span class="status-badge status-running">已写入</span>
+                        <div style="font-size:0.8em; color:#888; margin-top:4px;">
+                            {{ p.written }}
+                        </div>
+                    {% elif p.exists %}
+                        <span class="status-badge status-stopped">
+                            {{ '已存在（已停用）' if p.disabled else '已存在' }}
+                        </span>
+                        <div style="font-size:0.8em; color:#888; margin-top:4px;">
+                            {{ p.existing_file }}
+                        </div>
+                    {% elif p.error %}
+                        <span style="color:#ff6b6b; font-size:0.85em;">{{ p.error }}</span>
+                    {% elif wrote %}
+                        <span style="color:#ff6b6b;">未写入</span>
+                    {% else %}
+                        <span style="color:#03dac6;">可添加</span>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+
+    {% if not wrote %}
+    <form method="post" action="{{ url_for('add_room') }}" style="margin-top:16px;">
+        <input type="hidden" name="text" value="{{ raw }}">
+        <input type="hidden" name="action" value="write">
+        <button type="submit">确认添加这些主播</button>
+    </form>
+    {% endif %}
+</div>
+{% endif %}
+
+{% if wrote %}
+<div class="card">
+    <p style="margin:0;">
+        已添加的主播会在约 10 秒内被自动加载，无需重启程序。
+        可去 <a href="{{ url_for('index') }}">概况</a> 或
+        <a href="{{ url_for('tasks_manage') }}">任务管理</a> 查看。
+    </p>
+</div>
+{% endif %}
+{% endblock %}

@@ -3,6 +3,8 @@ import threading
 import queue
 import secrets
 import os
+import re
+import time
 import yaml
 import glob
 from flask import Flask, request, render_template, redirect, url_for, flash, session
@@ -10,6 +12,69 @@ from functools import wraps
 from datetime import datetime
 
 from DMR.utils import *
+
+
+# ──────────────────────────────────────────────────────────────
+# 「加主播 / 任务管理」共用的路径与工具
+#
+# ★ 停用机制复用项目既有约定：把任务 yml 移进 ``configs/temp/``。
+#   ``Config.check_update()`` 只对 ``configs/`` 做**非递归** glob
+#   （``DMR-**.yml`` 在非 recursive 模式下等价于 ``DMR-*.yml``），
+#   所以 temp/ 里的文件不会被加载 —— 这正是「停用」该有的效果，
+#   而且文件还在，随时能移回来。实测 temp/ 里已有 108 个文件，
+#   说明这套约定早就在手工用了，这里只是把它做成按钮。
+# ──────────────────────────────────────────────────────────────
+TASK_DIR = 'configs'
+DISABLED_DIR = os.path.join('configs', 'temp')
+
+RE_TASK_URL_RID = re.compile(r'live\.douyin\.com/(\d{6,})')
+
+
+def _ensure_disabled_dir() -> str:
+    os.makedirs(DISABLED_DIR, exist_ok=True)
+    return DISABLED_DIR
+
+
+def _atomic_write_text(path: str, content: str) -> None:
+    """原子写：先写 .tmp 再 replace。
+
+    DMR 会热加载 configs/，写到一半崩溃会留下半份 YAML，
+    导致该任务在运行态里直接消失。config_edit 早已这么做，这里提取复用。
+    """
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(content)
+    os.replace(tmp, path)
+
+
+def _read_task_meta(path: str) -> dict:
+    """从任务配置里取出 url / 房间号 / 下载类型；读不出来返回空壳。"""
+    meta = {'url': '', 'rid': '', 'dltype': '', 'ok': False}
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = yaml.safe_load(f) or {}
+        dl = data.get('download_args') or {}
+        url = str(dl.get('url') or '')
+        m = RE_TASK_URL_RID.search(url)
+        meta.update({
+            'url': url,
+            'rid': m.group(1) if m else '',
+            'dltype': str(dl.get('dltype') or ''),
+            'ok': True,
+        })
+    except Exception as e:
+        meta['error'] = str(e)[:120]
+    return meta
+
+
+def _list_task_files(directory: str) -> list:
+    """列出某目录下的 DMR-*.yml 文件名（不递归）。"""
+    if not os.path.isdir(directory):
+        return []
+    out = []
+    for f in sorted(glob.glob(os.path.join(directory, 'DMR-*.yml'))):
+        out.append(os.path.basename(f))
+    return out
 
 
 def safe_config_name(name, *, must_yml=True):
@@ -195,6 +260,217 @@ class WebApi:
                 })
             
             return render_template('config_list.html', configs=configs)
+
+        # ──────────────────────────────────────────────────────
+        # 加主播（粘贴抖音分享文本 → 写入 configs/DMR-<主播>.yml）
+        # ──────────────────────────────────────────────────────
+        @app.route('/add', methods=['GET', 'POST'])
+        @self.login_required
+        def add_room():
+            """手机上一键加主播。
+
+            设计要点：
+            * 解析、短链展开、主播名抓取**全部复用 tools/add_room.py**，
+              不重写一份（那份代码踩过 ctypes 句柄截断、编码崩溃等坑）。
+            * GET 带 ``text`` 参数 = 预览模式（先看清主播名再决定加不加）；
+              POST 才是真正落盘。这样避免"粘错一个链接就多一个任务"。
+            * 已存在的房间号明确标出来，不重复写文件。
+            """
+            from tools.add_room import (extract_web_rids, fetch_name,
+                                        sanitize, TEMPLATE)
+
+            previews = []
+            raw = ''
+            if request.method == 'POST':
+                raw = (request.form.get('text') or '').strip()
+                do_write = request.form.get('action') == 'write'
+            else:
+                raw = (request.args.get('text') or '').strip()
+                do_write = False
+
+            if raw:
+                try:
+                    rids = extract_web_rids(raw)
+                except Exception as e:
+                    self.logger.warning(f'解析直播间链接失败: {e}')
+                    rids = []
+                    flash(f'解析失败：{e}', 'error')
+
+                # 现有房间号 → 文件名，用于查重（启用中 + 已停用都算）
+                known = {}
+                for d in (TASK_DIR, DISABLED_DIR):
+                    for fn in _list_task_files(d):
+                        meta = _read_task_meta(os.path.join(d, fn))
+                        if meta.get('rid'):
+                            known.setdefault(meta['rid'], (fn, d))
+
+                for rid in rids:
+                    item = {'rid': rid, 'name': '', 'exists': False,
+                            'existing_file': '', 'disabled': False,
+                            'error': ''}
+                    if rid in known:
+                        fn, d = known[rid]
+                        item['exists'] = True
+                        item['existing_file'] = fn
+                        item['disabled'] = (d == DISABLED_DIR)
+                        try:
+                            item['name'] = sanitize(
+                                fn[len('DMR-'):-len('.yml')])
+                        except Exception:
+                            item['name'] = ''
+                        previews.append(item)
+                        continue
+
+                    # 取主播名：失败不阻断，允许用户之后手改
+                    try:
+                        item['name'] = fetch_name(rid) or ''
+                    except Exception as e:
+                        item['error'] = f'取主播名失败：{str(e)[:60]}'
+
+                    if do_write:
+                        name = item['name'] or rid
+                        target = os.path.join(TASK_DIR, f'DMR-{name}.yml')
+                        if os.path.exists(target):
+                            # 同名不同房间（两个主播重名）→ 追加房间号后 4 位
+                            target = os.path.join(
+                                TASK_DIR,
+                                f'DMR-{name}-{rid[-4:]}.yml')
+                        try:
+                            content = TEMPLATE.format(
+                                ts=time.strftime('%Y-%m-%d %H:%M'),
+                                name=name, rid=rid,
+                                url=f'https://live.douyin.com/{rid}')
+                            _atomic_write_text(target, content)
+                            item['written'] = os.path.basename(target)
+                        except Exception as e:
+                            item['error'] = f'写入失败：{str(e)[:80]}'
+                    previews.append(item)
+
+                if do_write:
+                    done = [p for p in previews if p.get('written')]
+                    if done:
+                        flash(
+                            f'已添加 {len(done)} 个主播：'
+                            + '、'.join(p['name'] or p['rid'] for p in done)
+                            + '。DMR 会在下个检查周期（约 10 秒）自动加载，无需重启。',
+                            'success')
+                elif not previews:
+                    flash('没认出直播间地址。支持：直播间链接、分享文本、'
+                          '短链、纯房间号。', 'error')
+
+            return render_template('add_room.html', previews=previews,
+                                   raw=raw, wrote=do_write)
+
+        # ──────────────────────────────────────────────────────
+        # 任务列表管理：停用（移进 temp/）/ 启用（移回）/ 删除
+        #
+        # 三者都走 POST + safe_config_name 白名单，文件名不可能逃出 configs/。
+        # 「停用」是移动而不是删除，误点也能救回来。
+        # ──────────────────────────────────────────────────────
+        @app.route('/tasks/manage')
+        @self.login_required
+        def tasks_manage():
+            rows = []
+            for fn in _list_task_files(TASK_DIR):
+                meta = _read_task_meta(os.path.join(TASK_DIR, fn))
+                rows.append({
+                    'filename': fn,
+                    'taskname': fn[len('DMR-'):-len('.yml')],
+                    'rid': meta.get('rid', ''),
+                    'url': meta.get('url', ''),
+                    'dltype': meta.get('dltype', ''),
+                    'broken': not meta.get('ok', False),
+                    'disabled': False,
+                })
+            for fn in _list_task_files(DISABLED_DIR):
+                meta = _read_task_meta(os.path.join(DISABLED_DIR, fn))
+                rows.append({
+                    'filename': fn,
+                    'taskname': fn[len('DMR-'):-len('.yml')],
+                    'rid': meta.get('rid', ''),
+                    'url': meta.get('url', ''),
+                    'dltype': meta.get('dltype', ''),
+                    'broken': not meta.get('ok', False),
+                    'disabled': True,
+                })
+            return render_template('tasks_manage.html', rows=rows,
+                                   active=sum(1 for r in rows if not r['disabled']),
+                                   disabled=sum(1 for r in rows if r['disabled']))
+
+        @app.route('/tasks/disable/<filename>', methods=['POST'])
+        @self.login_required
+        def task_disable(filename):
+            fn = safe_config_name(filename)
+            if fn is None:
+                flash('非法的配置文件名。', 'error')
+                return redirect(url_for('tasks_manage'))
+            src = os.path.join(TASK_DIR, fn)
+            if not os.path.exists(src):
+                flash(f'{fn} 不存在（可能已被移走）。', 'error')
+                return redirect(url_for('tasks_manage'))
+            dst_dir = _ensure_disabled_dir()
+            dst = os.path.join(dst_dir, fn)
+            # 目标已存在时加时间戳，绝不覆盖已有的那份
+            if os.path.exists(dst):
+                stem, ext = os.path.splitext(fn)
+                dst = os.path.join(
+                    dst_dir, f'{stem}-{time.strftime("%Y%m%d%H%M%S")}{ext}')
+            try:
+                os.replace(src, dst)
+                flash(f'已停用 {fn}（文件已移到 configs/temp/，随时可恢复）。',
+                      'success')
+            except Exception as e:
+                flash(f'停用失败：{e}', 'error')
+            return redirect(url_for('tasks_manage'))
+
+        @app.route('/tasks/enable/<filename>', methods=['POST'])
+        @self.login_required
+        def task_enable(filename):
+            fn = safe_config_name(filename)
+            if fn is None:
+                flash('非法的配置文件名。', 'error')
+                return redirect(url_for('tasks_manage'))
+            src = os.path.join(DISABLED_DIR, fn)
+            if not os.path.exists(src):
+                flash(f'configs/temp/{fn} 不存在。', 'error')
+                return redirect(url_for('tasks_manage'))
+            dst = os.path.join(TASK_DIR, fn)
+            if os.path.exists(dst):
+                flash(f'configs/{fn} 已存在，请先处理同名文件。', 'error')
+                return redirect(url_for('tasks_manage'))
+            try:
+                os.replace(src, dst)
+                flash(f'已启用 {fn}。DMR 会在下个检查周期自动加载。', 'success')
+            except Exception as e:
+                flash(f'启用失败：{e}', 'error')
+            return redirect(url_for('tasks_manage'))
+
+        @app.route('/tasks/remove/<filename>', methods=['POST'])
+        @self.login_required
+        def task_remove(filename):
+            """永久删除。要求表单里带上 ``confirm=yes``，防误触。"""
+            if request.form.get('confirm') != 'yes':
+                flash('删除操作需要二次确认。', 'error')
+                return redirect(url_for('tasks_manage'))
+            fn = safe_config_name(filename)
+            if fn is None:
+                flash('非法的配置文件名。', 'error')
+                return redirect(url_for('tasks_manage'))
+            removed = []
+            for d in (TASK_DIR, DISABLED_DIR):
+                p = os.path.join(d, fn)
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                        removed.append(d)
+                    except Exception as e:
+                        flash(f'删除 {p} 失败：{e}', 'error')
+            if removed:
+                flash(f'已彻底删除 {fn}（配置文件；已有录播文件不受影响）。',
+                      'success')
+            else:
+                flash(f'{fn} 不存在。', 'error')
+            return redirect(url_for('tasks_manage'))
 
         @app.route('/config/create', methods=['GET', 'POST'])
         @self.login_required

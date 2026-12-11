@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;
+                flex-wrap:wrap; gap:10px;">
+        <h2 style="margin:0;">任务管理</h2>
+        <a href="{{ url_for('add_room') }}"><button>加主播</button></a>
+    </div>
+    <p style="color:#888; font-size:0.9em;">
+        启用 {{ active }} 个 · 已停用 {{ disabled }} 个。
+        「停用」是把配置文件移到 <code>configs/temp/</code>，文件还在，随时可恢复；
+        「删除」只删配置文件，已录好的视频和弹幕版都不受影响。
+    </p>
+
+    <div class="table-scroll">
+    <table>
+        <thead>
+            <tr>
+                <th>主播 / 任务</th>
+                <th>房间号</th>
+                <th>状态</th>
+                <th>操作</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for r in rows %}
+            <tr>
+                <td>
+                    {{ r.taskname }}
+                    {% if r.broken %}
+                    <div style="font-size:0.78em; color:#ff6b6b; margin-top:3px;">
+                        配置解析失败，需手工修 YAML
+                    </div>
+                    {% endif %}
+                </td>
+                <td>
+                    {% if r.rid %}<code>{{ r.rid }}</code>
+                    {% elif r.url %}<span style="font-size:0.8em; color:#888;">
+                        {{ r.url[:40] }}</span>
+                    {% else %}<span style="color:#666;">—</span>{% endif %}
+                </td>
+                <td>
+                    {% if r.disabled %}
+                    <span class="status-badge status-stopped">已停用</span>
+                    {% else %}
+                    <span class="status-badge status-running">启用中</span>
+                    {% endif %}
+                </td>
+                <td style="white-space:nowrap;">
+                    {% if r.disabled %}
+                    <a href="javascript:void(0);"
+                       onclick="post('{{ url_for('task_enable', filename=r.filename) }}')">启用</a>
+                    {% else %}
+                    <a href="javascript:void(0);"
+                       onclick="post('{{ url_for('task_disable', filename=r.filename) }}')">停用</a>
+                    {% endif %}
+                    <a href="{{ url_for('config_edit', filename=r.filename) }}"
+                       style="margin-left:10px;">编辑</a>
+                    <a href="javascript:void(0);"
+                       onclick="removeTask('{{ r.filename }}', '{{ url_for('task_remove', filename=r.filename) }}')"
+                       style="color:#ff6b6b; margin-left:10px;">删除</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    </div>
+</div>
+
+<script>
+function post(url) {
+    var f = document.createElement('form');
+    f.method = 'POST';
+    f.action = url;
+    document.body.appendChild(f);
+    f.submit();
+}
+
+function removeTask(name, url) {
+    // 二次确认：手机上误触概率高，这里必须挡住
+    if (!confirm('彻底删除 ' + name + ' 的配置文件？\n\n' +
+                 '只会删配置，已录制的视频和弹幕版不受影响。\n这个操作不可撤销。')) {
+        return;
+    }
+    var f = document.createElement('form');
+    f.method = 'POST';
+    f.action = url;
+    var c = document.createElement('input');
+    c.type = 'hidden';
+    c.name = 'confirm';
+    c.value = 'yes';
+    f.appendChild(c);
+    document.body.appendChild(f);
+    f.submit();
+}
+</script>
+{% endblock %}

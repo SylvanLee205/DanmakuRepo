@@ -1,10 +1,14 @@
 import os
 import subprocess
 import json
+import logging
+import math
 import warnings
 import re
 
 from .toolsmgr import ToolsList
+
+logger = logging.getLogger(__name__)
 
 class FFprobe():
     header = {
@@ -212,32 +216,113 @@ class FFprobe():
         except Exception:                                        # noqa: BLE001
             return 0,0
 
+    #: 帧率合理性上限（fps）。超过即视为「声明值不可信」。
+    #:
+    #: 为什么是 240：DMR 实际处理的是直播回放（抖音/B站/YouTube），
+    #: 现实最高也就 120fps（高刷手游推流），240 已给了两倍余量；
+    #: 电影级高帧率实验片（120fps）也在范围内。宁可放过极少数真·超高帧，
+    #: 也不能再让 2000fps 这种 SPS 垃圾值进入编码器 —— 后者必然导致 QSV
+    #: 拒绝编码 + 白等两轮 60 秒 + 降级软编，代价远大于误判风险。
+    FPS_SANE_MAX = 240.0
+
+    #: 帧率合理性下限（fps）。低于此值视为声明值异常（静止画面/损坏流）。
+    FPS_SANE_MIN = 0.1
+
     @classmethod
-    def get_fps(cls, url:str, header=None, fallback:float=0.0) -> float:
+    def _parse_rate(cls, rate) -> float:
+        """把 ``"30000/1001"`` / ``"22"`` 这类帧率字符串解析成 float，失败返回 0。
+
+        单独抽出来是为了让「取值」与「判定合理性」两件事解耦：
+        ``get_fps`` 需要对每个候选值都先解析、再判合理性。
+        """
+        if not rate:
+            return 0.0
+        text = str(rate).strip()
+        if text in ('0/0', '0', 'N/A', ''):
+            return 0.0
+        num, _, den = text.partition('/')
+        den = den or '1'
+        try:
+            num_f = float(num)
+            den_f = float(den)
+        except (TypeError, ValueError):
+            return 0.0
+        if den_f == 0:
+            return 0.0
+        fps = num_f / den_f
+        # nan / inf 也要挡掉：ffprobe 偶尔会给出 inf 这种垃圾值
+        if not math.isfinite(fps) or fps <= 0:
+            return 0.0
+        return fps
+
+    @classmethod
+    def _is_sane_fps(cls, fps: float) -> bool:
+        """帧率是否落在可信区间内。"""
+        return bool(fps) and cls.FPS_SANE_MIN <= fps <= cls.FPS_SANE_MAX
+
+    @classmethod
+    def get_fps(cls, url:str, header=None, fallback:float=0.0, strict:bool=False) -> float:
         """获取视频帧率（浮点数）。
 
-        优先使用 r_frame_rate（真实基础帧率），失败时回退到 avg_frame_rate。
-        获取不到时返回 fallback（默认 0，调用方需要自己决定兜底值）。
+        取值策略（2026-12-09 重写，原实现「无条件优先 r_frame_rate」有缺陷）：
+
+            ``r_frame_rate`` 是**容器/码流里声明**的基础帧率，``avg_frame_rate``
+            是**按实际帧数/时长算出**的平均帧率。大多数文件两者一致，用前者更准
+            （VFR 文件上 avg 会被时长摊薄）。但抖音的 TS 分段存在一种坏情况：
+            流里没有逐包时长，ffmpeg 扫完就丢掉按时间戳量出来的真实帧率，
+            改用 SPS 里声明的 ``time_scale/num_units_in_tick = 2000/1``，
+            而同一份 SPS 又写着 ``fixed_frame_rate_flag=0``（变帧率）——
+            也就是说 2000 这个值**本身就没有意义**。
+
+            原实现无条件先取 ``r_frame_rate``，于是把这个 2000 原样返回。
+            后果有两处（都已在生产复现）：
+              1. ``-build_gop_args`` 算出 ``-g 8000``，24fps 下等于 333 秒一个
+                 关键帧，成品拖动进度条极难定位（实测 12-07 鱼子那一条）；
+              2. 「补 -r 修帧率」那条兜底逻辑，用 ``get_fps`` 取修正值 ——
+                 正是那个坏的 2000，于是 ``-r 2000`` 必然再次被 QSV 拒绝，
+                 白等两轮 60 秒后降级软件编码（历史 21 次触发，全部如此）。
+
+            现在的策略：**先取合理的那个**。
+              * ``r_frame_rate`` 合理 → 用它（保持原有精度优势）；
+              * 否则 ``avg_frame_rate`` 合理 → 用它；
+              * 两个都不合理 → 返回 ``fallback``，并把原始值打进 debug 日志，
+                便于事后定位是哪个文件出的问题。
+
+        :param strict: 为 ``True`` 时**不接受任何超出可信区间**的值，
+            也不回退到 ``fallback``（直接返回 0）。用于「拿它当修正值去补 -r」
+            这种容错要求极高的场景 —— 此时宁可走软编，也不能给编码器喂垃圾值。
+        :returns: 帧率；拿不到可信值时返回 ``fallback``（``strict`` 下强制 0）。
         """
+        raw_r = raw_avg = None
         try:
             if str(url).startswith('http'):
                 res = cls.run_ffprobe_livestream(url, header)
             else:
                 res = cls.run_ffprobe(url)
             stream = res['streams'][0]
+            raw_r = stream.get('r_frame_rate')
+            raw_avg = stream.get('avg_frame_rate')
 
-            for key in ('r_frame_rate', 'avg_frame_rate'):
-                rate = stream.get(key)
-                if not rate or rate in ('0/0', '0'): 
-                    continue
-                num, _, den = str(rate).partition('/')
-                den = den or '1'
-                try:
-                    fps = float(num) / float(den)
-                except (ZeroDivisionError, ValueError):
-                    continue
-                if fps > 0:
-                    return fps
-        except Exception:
-            pass
+            fps_r = cls._parse_rate(raw_r)
+            fps_avg = cls._parse_rate(raw_avg)
+
+            if cls._is_sane_fps(fps_r):
+                return fps_r
+            if cls._is_sane_fps(fps_avg):
+                # 只有 r 不可信时才用 avg：avg 在 VFR 上会被时长摊薄，
+                # 正常情况下仍然优先用 r。
+                return fps_avg
+
+            # 两个都不可信或读不到。
+            # 注意用 debug 而不是 warning：这个函数在**每个分段渲染前**都会被
+            # 调至少一次（GOP 计算 + 补 -r 兜底），用 warning 会把日志刷爆。
+            reason = (f'r_frame_rate={raw_r!r} avg_frame_rate={raw_avg!r}'
+                      f'（均不在 {cls.FPS_SANE_MIN:g}~{cls.FPS_SANE_MAX:g} 可信区间内）')
+            logger.debug(f'无法从 {url} 取得可信帧率：{reason}')
+        except Exception as e:                                   # noqa: BLE001
+            # 同上：探测失败是常态（文件被清理、网络盘抖动），不该刷 warning
+            logger.debug(f'读取 {url} 帧率失败: {type(e).__name__}: {e}')
+
+        if strict:
+            return 0.0
         return fallback

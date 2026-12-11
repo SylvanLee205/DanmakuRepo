@@ -149,3 +149,33 @@ button:hover { opacity: 0.9; }
     text-align: center;
     margin-bottom: 20px;
 }
+
+/* ── 移动端适配 ────────────────────────────────────────────
+   这个 WebUI 的主要使用场景是「手机在外面加主播」，所以
+   小屏可读性优先于桌面布局：导航换行、表格横向可滚、
+   输入框字号 ≥16px（低于 16px 时 iOS 会自动放大页面）。
+   ──────────────────────────────────────────────────────── */
+@media (max-width: 720px) {
+    nav {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+    }
+    .nav-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 0;
+    }
+    .nav-links a { margin-left: 0; margin-right: 16px; }
+    .container { padding: 12px; }
+    .card { padding: 14px; }
+    header { margin-bottom: 1rem; padding: 0.8rem 0; }
+
+    /* 表格在手机上必然溢出，让它自己滚而不是撑破页面 */
+    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    th, td { padding: 8px 10px; font-size: 0.9em; }
+
+    /* iOS 上 input < 16px 会触发自动缩放，跳一下很难受 */
+    input, textarea, select { font-size: 16px; }
+    button { width: 100%; padding: 12px; }
+}

@@ -19,6 +19,14 @@ HEALTH_HEAD_SECONDS = 40
 HEALTH_MID_SECONDS = 30
 HEALTH_TIMEOUT_SECONDS = 180
 
+#: 自动 GOP 允许的最长关键帧间隔（秒）。
+#:
+#: 超过这个值，成品拖动进度条会极难受（每个关键帧之间要重新解码）。
+#: 默认配置 ``gop_multiplier=4`` 在 24fps 下约 4 秒，离这个上限很远；
+#: 触发它基本只有两种情况：用户把 gop_multiplier 设得离谱，或帧率算错了。
+#: 无论是哪种，收敛到一个可用值都比放任 300 秒强。
+GOP_MAX_SECONDS = 30.0
+
 class DmRender(BaseRender):
     def __init__(self,
                  hwaccel_args: list,
@@ -196,17 +204,41 @@ class DmRender(BaseRender):
         return value if value > 0 else None
 
     def _build_gop_args(self, video: str) -> list:
-        """按源视频帧率生成 -g 参数。失败返回空列表（不影响渲染）。"""
+        """按源视频帧率生成 ``-g`` 参数。失败返回空列表（不影响渲染）。
+
+        GOP = ``round(帧率 × gop_multiplier)``，即「每 N 秒一个关键帧」。
+
+        ⚠️ 2026-12-09 修：原来无条件信任 ``FFprobe.get_fps()`` 的返回值。
+            抖音 TS 分段的 SPS 会把帧率声明成 2000fps（详见
+            ``FFprobe.get_fps`` 的文档），于是算出 ``-g 8000``；24fps 素材
+            下等于 **333 秒一个关键帧**，成品每 6 分钟才能定位一次（实测
+            12-07 鱼子 21:07 那一段，全片只有 12 个关键帧）。
+            ``get_fps`` 已改为只返回可信值（2000 会自动改用 avg_frame_rate），
+            这里再加一道 ``GOP_MAX_SECONDS`` 收敛：无论帧率怎么算错，
+            关键帧间隔都不会超过 30 秒。
+        """
         if not self.gop_multiplier:
             return []
         if any(str(x).rstrip(':v') == '-g' for x in self.vencoder_args):
             self.logger.debug('vencoder_args 中已指定 -g，跳过自动 GOP 设置。')
             return []
+        # 这里**不用** strict：帧率完全不可信时，用 gop_default_fps 兜底计算
+        # 比"完全不设 -g"更符合用户配置 gop_multiplier 的意图；而 get_fps
+        # 现在已能识别 2000fps 这类垃圾值并自动改用 avg_frame_rate，
+        # 只有两个候选值**都**不可信时才会走到 fallback。
         fps = FFprobe.get_fps(video, fallback=self.gop_default_fps)
         if fps <= 0:
             fps = self.gop_default_fps
-            self.logger.warning(f'获取视频帧率失败，GOP 按默认帧率 {fps} 计算。')
+            self.logger.warning(f'获取视频帧率失败，GOP 按默认帧率 {fps:g} 计算。')
         gop = max(1, int(round(fps * self.gop_multiplier)))
+        # 双重保险：即使 fps 看起来合理，乘出来的间隔也不该夸张到无法拖动
+        max_gop = max(1, int(round(fps * GOP_MAX_SECONDS)))
+        if gop > max_gop:
+            self.logger.warning(
+                f'GOP 计算值 {gop} 帧（≈{gop / fps:.0f} 秒）超过上限 '
+                f'{GOP_MAX_SECONDS:g} 秒，已收敛到 {max_gop} 帧。'
+                f'请检查 gop_multiplier={self.gop_multiplier:g} 是否配得过大。')
+            gop = max_gop
         # GOP 是技术细节，控制台不必看：debug 级别（控制台不显示，日志保留）
         self.logger.debug(f'GOP: 源帧率 {fps:g} x {self.gop_multiplier:g} = {gop} 帧关键帧间隔。')
         return ['-g', str(gop)]
@@ -477,9 +509,17 @@ class DmRender(BaseRender):
             # 上面已把 -analyzeduration 从 INT_MAX 收窄，正常不会再触发；
             # 这里保留兜底：万一别的上游喂来 0/1，就显式给一个 -r 重走硬件。
             # 补 -r 会强制 CFR（会按 22fps 补帧），所以只在真失败时才做。
+            #
+            # ⚠️ 2026-12-09 修：原来这里写的是 ``FFprobe.get_fps(video.path)``，
+            #    而 get_fps 旧实现**无条件优先 r_frame_rate** —— 正是那个坏掉的
+            #    2000fps。于是"用坏值去修坏值"，``-r 2000`` 必然再被 QSV 拒绝，
+            #    白等两轮 hw_retry_delay（默认 60s）后降级软编。
+            #    历史 21 次触发全部是这个走向，一次都没能救回硬件。
+            #    现在改成 ``strict=True``：只接受可信区间内的帧率，
+            #    拿不到就**不补 -r**（老实走降级），绝不喂垃圾值给编码器。
             if (not status and self._is_hw_encoder(self.vencoder)
                     and self._is_framerate_error(info)):
-                fps = FFprobe.get_fps(video.path)
+                fps = FFprobe.get_fps(video.path, fallback=0.0, strict=True)
                 if fps > 0:
                     self.logger.warning(
                         f'编码器收到的帧率不可用（0/1 或异常值），'
@@ -492,6 +532,14 @@ class DmRender(BaseRender):
                     if status:
                         self.logger.info(
                             f'补 -r {fps:g} 后硬件编码成功（{self.vencoder}）。')
+                else:
+                    # 拿不到可信帧率：补 -r 也没意义，直接说明清楚再走降级，
+                    # 省掉两轮注定失败的硬件重试（每轮 60 秒）
+                    self.logger.warning(
+                        f'编码器收到的帧率不可用，且探测不到可信帧率'
+                        f'（r_frame_rate / avg_frame_rate 均异常），'
+                        f'无法补 -r 修正，跳过硬件重试。'
+                        f'原因判断：{self._hw_failure_hint(info)}')
 
             # ── 硬件编码重试 + 最后才降级软件（2026-10-18 新增）────────────
             # 起因：用户在后台跑双路批量渲染（都占 QSV），DMR 的 hevc_qsv
@@ -535,6 +583,12 @@ class DmRender(BaseRender):
                 # 清掉失败留下的残缺产物，避免 ffmpeg 因为文件已存在而拒绝
                 self._remove_quietly(output)
                 fallback_kwargs = dict(render_kwargs)
+                # ⚠️ 2026-12-09：必须清掉前序硬件尝试留下的 vencoder_args。
+                #    那份 args 里可能带着 `-r 22`（帧率修正）—— 软编不需要它，
+                #    强加反而会把 VFR 源强行补成 CFR，多出冗余帧。
+                #    `-g` 不在这里处理：render_helper 每次调用都会重新走
+                #    `_build_gop_args`，而该方法读的是 self.vencoder_args
+                #    并按可信帧率重算，所以绝对不会继承上一次的坏值。
                 fallback_kwargs.pop('vencoder_args', None)
                 status, info = self.render_helper(
                     video.path, danmaku, output,

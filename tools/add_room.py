@@ -192,42 +192,163 @@ def read_clipboard() -> str:
 UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
 
+# 移动端 UA 是必须的：抖音分享短链在移动端才会跳到 reflow 页，
+# 而 reflow 页的 HTML 里内嵌了 ``"webRid"`` 字段，桌面端拿不到同样内容。
+UA_MOBILE = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+             'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 '
+             'Mobile/15E148 Safari/604.1')
 
-def expand_short_links(text: str) -> str:
-    """抖音分享出来常是 v.douyin.com/xxxxx 短链，先展开成真实地址再解析。"""
-    shorts = re.findall(r'https?://v\.douyin\.com/[A-Za-z0-9_\-/]+', text)
-    if not shorts:
-        return text
+# 网页版直播间地址，路径本身就是 web_rid
+RE_LIVE_RID = re.compile(r'live\.douyin\.com/(\d{6,})')
+# 分享出来的短链
+RE_SHORT_LINK = re.compile(r'https?://v\.douyin\.com/[A-Za-z0-9_\-/]+')
+# 短链跳转后的分享页（完整 URL，后面还要再抓 webRid）
+RE_REFLOW_URL = re.compile(r'https?://[^\s"\']*?/reflow/(\d{6,})')
+# reflow 页内嵌 JSON 里的 webRid（注意是驼峰，不是 web_rid）
+RE_WEBRID_JSON = re.compile(r'"webRid"\s*:\s*"(\d{6,})"')
+
+# 房间号合法长度区间。抖音 web_rid 目前 12 位，但历史上变过，
+# 留宽一点；下限 6 是为了挡住「8」「22」这类噪声。
+RID_MIN_LEN = 6
+RID_MAX_LEN = 15
+
+
+def _resolve_short_link(url: str, timeout: int = 10) -> str:
+    """展开 v.douyin.com 短链，返回最终地址；失败返回空串。
+
+    先试 ``HEAD``（省流量），失败或没跳转再退回 ``GET``。
+    抖音对部分 UA 的 HEAD 请求会直接返回 200 不跳转，所以必须有这条退路。
+    """
     try:
         import requests
     except Exception:
+        return ''
+    try:
+        r = requests.head(url, allow_redirects=True, timeout=timeout,
+                          headers={'User-Agent': UA_MOBILE})
+        if r.url and r.url != url:
+            return r.url
+    except Exception:
+        pass
+    try:
+        r = requests.get(url, allow_redirects=True, timeout=timeout,
+                         headers={'User-Agent': UA_MOBILE}, stream=True)
+        return r.url or ''
+    except Exception:
+        return ''
+
+
+def _fetch_web_rid_from_page(url: str, timeout: int = 15) -> str:
+    """从直播间/分享页 HTML 里抠出真正的主播 ``web_rid``；失败返回空串。
+
+    为什么不能直接用 URL 里的数字
+    ----------------------------
+    短链跳转后形如 ``webcast.amemv.com/douyin/webcast/reflow/7717316281631804175``。
+    那个 19 位数字是**分享页 id**，喂给 DMR 接口会返回
+    ``status_code=4001038 该内容暂时无法查看``。真正的 web_rid 藏在页面
+    内嵌 JSON 的 ``"webRid"`` 字段里（实测 ``536221292683``）。
+
+    页面数据是 ``\\"`` 转义过的，先还原再正则。
+    """
+    try:
+        import requests
+    except Exception:
+        return ''
+    try:
+        r = requests.get(url, timeout=timeout,
+                         headers={'User-Agent': UA_MOBILE},
+                         allow_redirects=True)
+        if r.status_code != 200:
+            return ''
+        html = r.text.replace('\\"', '"')
+        m = RE_WEBRID_JSON.search(html)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return ''
+
+
+def expand_short_links(text: str) -> str:
+    """把文本里的短链展开后追加回文本（兼容旧接口，新代码请用 extract_web_rids）。"""
+    shorts = RE_SHORT_LINK.findall(text)
+    if not shorts:
         return text
     for s in shorts:
-        try:
-            r = requests.head(s, allow_redirects=True, timeout=10,
-                              headers={'User-Agent': UA})
-            text += '\n' + (r.url or '')
-        except Exception:
-            pass
+        final = _resolve_short_link(s)
+        if final:
+            text += '\n' + final
     return text
 
 
-def parse_room_ids(text: str) -> list:
-    """从任意文本里抽出抖音直播间号（支持一次粘贴多个链接）。"""
+def extract_web_rids(text: str, resolve: bool = True) -> list:
+    """从任意文本里抽出抖音 web_rid（支持一次粘贴多个链接）。
+
+    ``resolve=False`` 时不发任何网络请求（单测用）。
+
+    分层策略 —— 顺序很重要，**能拿到 URL 就绝不走裸数字兜底**：
+
+      1) ``live.douyin.com/<rid>``：路径即 web_rid，最可靠
+      2) 直接粘的 reflow 链接：抓页面里的 ``"webRid"``
+      3) ``v.douyin.com`` 短链：展开 → 按 1) 或 2) 处理
+      4) 裸数字：**仅当上面全都没命中**，且必须整段 token 全是数字
+
+    ★ 2026-12-09 修：第 4) 步原来是 ``(?<!\\d)(\\d{8,})(?!\\d)`` 扫全文，
+    这在真实分享文本上会批量误报。实测一条
+    ``... https://v.douyin.com/fRTxTA9pTtI/ 2@3.com :9pm`` 展开后，
+    原实现吐出 5 个假房间号：
+
+        7717316281631804175   reflow 分享页 id（不是房间号）
+        227717319130612973833 ``%22``（URL 编码的引号）粘上了后面的数字
+        2220261209225941      同上，from_request_id 前缀被污染
+        67558840 / 1796828389836   ``ug_share_id`` 被从中间切成两半
+
+    后果是往 configs/ 里写 5 个无效任务。改成只认「整段都是数字的 token」
+    之后，分享文本里的 ``2@3.com``、``8-``、``:9pm`` 全都被挡住。
+    """
     found = []
-    # 0) 短链先展开
-    text = expand_short_links(text)
-    # 1) 标准直播间链接 https://live.douyin.com/123456789012
-    for m in re.finditer(r'live\.douyin\.com/(\d{6,})', text):
-        if m.group(1) not in found:
-            found.append(m.group(1))
+
+    def _add(rid: str) -> None:
+        if rid and rid not in found and RID_MIN_LEN <= len(rid) <= RID_MAX_LEN:
+            found.append(rid)
+
+    # 1) 网页版直播间地址，路径即 web_rid
+    for m in RE_LIVE_RID.finditer(text):
+        _add(m.group(1))
+
+    # 2) 直接粘的 reflow 链接（不带域名的 /reflow/N 也认）
+    if resolve:
+        for m in RE_REFLOW_URL.finditer(text):
+            _add(_fetch_web_rid_from_page(m.group(0)))
+
+    # 3) 短链：展开后再判定，展开结果可能是直播间地址也可能是 reflow
+    if resolve:
+        for m in RE_SHORT_LINK.finditer(text):
+            final = _resolve_short_link(m.group(0))
+            if not final:
+                continue
+            hit = RE_LIVE_RID.search(final)
+            if hit:
+                _add(hit.group(1))
+                continue
+            if '/reflow/' in final:
+                _add(_fetch_web_rid_from_page(final))
+
     if found:
         return found
-    # 2) 纯房间号（拖进来的可能只有一串数字）
-    for m in re.finditer(r'(?<!\d)(\d{8,})(?!\d)', text):
-        if m.group(1) not in found:
-            found.append(m.group(1))
+
+    # 4) 裸房间号兜底：只认「整段 token 全是数字」，
+    #    绝不在长文本里扫数字串 —— 那是上面那个 5 假号 bug 的来源。
+    for tok in re.split(r'[\s,;、|／/]+', text):
+        tok = tok.strip('.,:;!?()[]{}<>"\'')
+        if tok.isdigit() and RID_MIN_LEN <= len(tok) <= RID_MAX_LEN:
+            _add(tok)
     return found
+
+
+def parse_room_ids(text: str, resolve: bool = True) -> list:
+    """旧名字，等价于 :func:`extract_web_rids`（保留以兼容既有调用与测试）。"""
+    return extract_web_rids(text, resolve=resolve)
 
 
 def sanitize(name: str) -> str:
