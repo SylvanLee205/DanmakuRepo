@@ -140,9 +140,49 @@ class TestConfigTemplate(unittest.TestCase):
         self.assertIn("dltype: live", self.m.TEMPLATE)
 
     def test_template_output_dir_uses_source_root(self):
-        """输出目录必须是新布局的 原视频/ 下，不能是老的平铺路径。"""
-        self.assertIn('直播回放/原视频/', self.m.TEMPLATE,
-                      '模板的 output_dir 应指向 直播回放/原视频/<主播>（新布局）')
+        """输出目录必须是新布局的 原视频/ 下，不能是老的平铺路径。
+
+        ★ 2026-12-11：改成检查**生成出来的配置**而不是模板源码。
+        模板里现在写的是 ``output_dir: {output_dir}`` 占位符（目录值由
+        ``build_task_yaml`` 填，需要做 YAML 转义），所以对着源码断言
+        ``直播回放/原视频/`` 会永远失败 —— 那条断言测的是实现细节，
+        真正要保证的是"产出的 yml 里路径是新布局"。
+        """
+        text = self.m.build_task_yaml('测试主播', '123456789012')
+        self.assertIn('直播回放/原视频/测试主播', text,
+                      '生成的 output_dir 应指向 直播回放/原视频/<主播>（新布局）')
+
+    def test_output_dir_is_yaml_quoted(self):
+        """主播名里的 `` #`` 不能把 output_dir 后面的内容变成注释。
+
+        YAML 里 ``#`` 前有空格就是注释起点。原实现裸拼
+        ``output_dir: ./直播回放/原视频/{name}``，主播名含 `` #`` 时
+        路径会被截断，两个主播的产物叠进同一目录。
+        """
+        import yaml
+        text = self.m.build_task_yaml('APEX #1 哥', '123456789012')
+        cfg = yaml.safe_load(text)
+        self.assertEqual(
+            cfg['download_args']['output_dir'],
+            './直播回放/原视频/APEX #1 哥')
+
+    def test_output_dir_survives_colon_and_quote(self):
+        """冒号、单引号、以 - 开头的名字都不能破坏 YAML。"""
+        import yaml
+        for raw_name in ('a: b', "it's me", '- dash', '[x]', '{y}'):
+            with self.subTest(name=raw_name):
+                text = self.m.build_task_yaml(raw_name, '123456789012')
+                cfg = yaml.safe_load(text)
+                self.assertEqual(cfg['download_args']['url'],
+                                 'https://live.douyin.com/123456789012')
+                self.assertTrue(
+                    cfg['download_args']['output_dir'].startswith(
+                        './直播回放/原视频/'))
+
+    def test_build_task_yaml_sanitizes_name(self):
+        """非法文件名字符必须被 sanitize 掉，不能进 output_dir。"""
+        text = self.m.build_task_yaml('a/b\\c:d', '123456789012')
+        self.assertNotIn('a/b', text)
 
     def test_bad_chars_cover_windows_illegal(self):
         """Windows 文件名非法字符必须覆盖全。"""

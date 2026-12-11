@@ -79,6 +79,17 @@ button:hover { opacity: 0.9; }
 
 .btn-secondary { background-color: var(--secondary-color); }
 
+/* 表格操作列里的小号按钮：桌面端不该占满一整行 */
+button.mini {
+    padding: 4px 12px;
+    font-size: 0.85em;
+    font-weight: normal;
+    background-color: #3a3a3a;
+    color: var(--text-color);
+    border: 1px solid var(--border-color);
+}
+button.mini:hover { background-color: #4a4a4a; opacity: 1; }
+
 .status-badge {
     padding: 4px 8px;
     border-radius: 4px;

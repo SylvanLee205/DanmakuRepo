@@ -52,12 +52,29 @@ common_event_args:
 download_args:
   dltype: live
   url: '{url}'
-  output_dir: ./直播回放/原视频/{name}
+  output_dir: {output_dir}
   output_name: '{{STREAMER.NAME}}-{{CTIME.YEAR}}年{{CTIME.MONTH:02d}}月{{CTIME.DAY:02d}}日{{CTIME.HOUR:02d}}点{{CTIME.MINUTE:02d}}分'
 """
 
 # Windows 文件名非法字符
 BAD_CHARS = '\\/:*?"<>|\r\n\t'
+
+
+def yaml_squote(value: str) -> str:
+    """把任意字符串安全地塞进 YAML 的单引号标量里。
+
+    为什么必须做（2026-12-11 修）：``output_dir`` 原来是**不加引号**拼进模板的
+
+        output_dir: ./直播回放/原视频/{name}
+
+    主播名里只要带一个 `` #``（空格+井号），YAML 就把后面当成注释 ——
+    实测 ``APEX #1`` 会让 output_dir 变成 ``./直播回放/原视频/APEX``，
+    两个主播的产物叠进同一个目录。冒号、以 ``-`` / ``?`` 开头同理。
+
+    YAML 单引号标量里唯一的转义是 ``''`` 表示一个单引号，够用且不破坏
+    中文和 emoji（不像双引号要处理 ``\\n`` / ``\\u`` 那些）。
+    """
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 def _read_clipboard_ctypes(retries: int = 5):
@@ -375,6 +392,24 @@ def fetch_name(rid: str) -> str:
         return ''
 
 
+def build_task_yaml(name: str, rid: str, ts: str = None) -> str:
+    """按模板生成任务配置文本。
+
+    单独抽出来是为了让 WebUI 和命令行**用同一份生成逻辑** ——
+    否则一处改了引号、另一处没改，同名主播在两个入口下就会生成不同配置。
+    ``name`` 同时进文件名和 output_dir，所以两个地方都做转义。
+    """
+    import time as _time
+    ts = ts or _time.strftime('%Y-%m-%d %H:%M')
+    safe_name = sanitize(name)
+    out_dir = './直播回放/原视频/%s' % safe_name
+    return TEMPLATE.format(
+        ts=ts, name=safe_name, rid=rid,
+        url='https://live.douyin.com/%s' % rid,
+        output_dir=yaml_squote(out_dir),
+    )
+
+
 def existing_room_ids() -> dict:
     """扫描 configs 下已有的任务，返回 {room_id: 文件名}。"""
     out = {}
@@ -390,7 +425,6 @@ def existing_room_ids() -> dict:
 
 
 def add_one(rid: str, dry_run: bool, existing: dict) -> bool:
-    url = 'https://live.douyin.com/%s' % rid
     base = os.path.basename(existing.get(rid, ''))
     if rid in existing:
         print('  - 跳过 %s：已存在（%s）' % (rid, base))
@@ -406,6 +440,9 @@ def add_one(rid: str, dry_run: bool, existing: dict) -> bool:
             name = ''
         if not name:
             name = rid
+    # 兜底再 sanitize 一次：input() 那条路已经 sanitize 过，fetch_name 也做过，
+    # 但 rid 分支没做。统一在这里收口，保证 name 一定能当文件名。
+    name = sanitize(name) or rid
     print('      主播名: %s' % name)
 
     target = os.path.join(CONFIGS, 'DMR-%s.yml' % name)
@@ -413,10 +450,9 @@ def add_one(rid: str, dry_run: bool, existing: dict) -> bool:
         print('      ! 文件已存在，改名追加房间号: DMR-%s-%s.yml' % (name, rid[-4:]))
         target = os.path.join(CONFIGS, 'DMR-%s-%s.yml' % (name, rid[-4:]))
 
-    content = TEMPLATE.format(
-        ts=__import__('time').strftime('%Y-%m-%d %H:%M'),
-        name=name, rid=rid, url=url,
-    )
+    # 统一走 build_task_yaml：output_dir 会被安全转义，
+    # 主播名里的 `` #`` / 冒号不会破坏 YAML（2026-12-11 修）。
+    content = build_task_yaml(name, rid)
     if dry_run:
         print('      [dry-run] 将写入: %s' % os.path.basename(target))
         return True

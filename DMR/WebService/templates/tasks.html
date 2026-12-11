@@ -3,7 +3,7 @@
 {% block content %}
 <div class="card">
     <h2>渲染队列</h2>
-    <div id="render-tasks">
+    <div id="render-tasks" class="table-scroll">
         {% if render_tasks %}
         <table>
             <thead>
@@ -39,7 +39,7 @@
 
 <div class="card">
     <h2>渲染失败任务</h2>
-    <div id="failed-renders">
+    <div id="failed-renders" class="table-scroll">
         {% if failed_renders %}
         <table>
             <thead>
@@ -72,7 +72,7 @@
 
 <div class="card">
     <h2>上传队列</h2>
-    <div id="upload-tasks">
+    <div id="upload-tasks" class="table-scroll">
         {% if upload_tasks %}
         <table>
             <thead>
@@ -112,7 +112,7 @@
 
 <div class="card">
     <h2>上传失败任务</h2>
-    <div id="failed-tasks">
+    <div id="failed-tasks" class="table-scroll">
         {% if failed_tasks %}
         <table>
             <thead>
@@ -205,6 +205,7 @@
     }
 
     function refreshTasks() {
+        if (document.hidden) return;
         // Capture open states of details elements before refreshing
         const openDetails = new Set();
         document.querySelectorAll('details[id^="details-"]').forEach(el => {
@@ -317,7 +318,19 @@
             .catch(error => console.error('Error refreshing tasks:', error));
     }
 
-    // Refresh every 1 second
-    setInterval(refreshTasks, 1000);
+    // 页面不可见时停止轮询（手机上切后台/锁屏后别再每秒发请求）
+    var _timer = null;
+    function startPolling() {
+        if (_timer) return;
+        refreshTasks();
+        _timer = setInterval(refreshTasks, 1000);
+    }
+    function stopPolling() {
+        if (_timer) { clearInterval(_timer); _timer = null; }
+    }
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) { stopPolling(); } else { startPolling(); }
+    });
+    startPolling();
 </script>
 {% endblock %}

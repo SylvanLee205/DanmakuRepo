@@ -2,11 +2,17 @@
 
 {% block content %}
 <div class="card">
-    <div style="display: flex; justify-content: space-between; align-items: center;">
-        <h2>配置文件管理</h2>
+    <div style="display: flex; justify-content: space-between; align-items: center;
+                flex-wrap: wrap; gap: 10px;">
+        <h2 style="margin:0;">配置文件管理</h2>
         <a href="{{ url_for('config_create') }}"><button class="btn-secondary">新增配置</button></a>
     </div>
-    
+    <p style="color:#888; font-size:0.9em;">
+        这里只管理已启用的配置（<code>configs/</code>）。
+        要停用/恢复任务请用<a href="{{ url_for('tasks_manage') }}">任务管理</a>。
+    </p>
+
+    <div class="table-scroll">
     <table>
         <thead>
             <tr>
@@ -30,6 +36,7 @@
             {% endfor %}
         </tbody>
     </table>
+    </div>
 </div>
 
 <script>

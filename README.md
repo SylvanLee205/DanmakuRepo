@@ -244,13 +244,69 @@ Start_DMR.bat          :: 守护循环，进程退出后 10 秒自动重拉（�
 ### 桌面快捷方式
 
 ```bat
-python tools\install_desktop_links.py        :: 建 6 个常用入口
-python tools\install_desktop_links.py --all  :: 再加"推送全部"
+python tools\install_desktop_links.py        :: 建 7 个常用入口
+python tools\install_desktop_links.py --all  :: 再加"推送全部"（共 8 个）
 ```
 
 生成的是**真正的 .lnk**，指向项目里的 bat。项目挪了位置只要重跑一次。
 桌面上那些旧的 .bat 副本会被移到 `backups\desktop-shortcuts-<日期>\`（不是删除）。
 **用户自己的 yml 模板（`DMR-某某.yml`）永远不动。**
+
+> `Setup.bat` 跑到最后会**问一次**「要在桌面创建快捷方式吗？」，
+> 回车（默认 Yes）就会自动建这 7 个；第 8 个「推送全部」只在 `--all` 时建。
+
+### 手机上加主播：Web 控制台
+
+**这是本项目最省事的一个功能** —— 在外面用手机刷到直播，直接加任务，不用回家开电脑。
+
+WebUI 默认**不启用**（安全考虑：包内自带的默认值是 `127.0.0.1` + `admin/admin`，
+绑出去等于把配置编辑/删除权限给整个局域网）。要开启，改 `configs/global.yml` 三处：
+
+```yaml
+dmr_engine_args:
+  # ① 把 webservice 加进去 —— 光设 web_api: True 没用，
+  #    插件不在这个列表里就根本不会实例化，5000 端口从不监听
+  enabled_plugins: ['cleaner', 'downloader', 'render', 'uploader', 'webservice']
+
+webservice_kernel_args:
+  web_api: True
+  port: 5000
+  # ② 想用手机/别的机器访问必须是 0.0.0.0（或本机具体网卡 IP）
+  host: '0.0.0.0'
+  force_login: True
+  username: 'admin'
+  # ③ 必须是强口令。留在 admin/password 时程序会**强制收窄回 127.0.0.1**，
+  #    日志里会留一条 WARNING —— 这是保护，不是 bug
+  password: '<自己设一个>'
+```
+
+改完**重启一次**（WebUI 只在插件启动时创建，不热加载）：
+
+```bat
+Restart_DMR.bat
+```
+
+然后在浏览器打开 `http://<本机IP>:5000`，用上面配的用户名/口令登录。
+
+**开启后多出两页**（导航栏「管理」「加主播」）：
+
+| 页面 | 干什么 |
+|---|---|
+| **加主播** | 把抖音「分享 → 复制链接」整段粘进来 → 先预览 → 确认后写入。支持分享文案、短链、直播间链接、纯房间号，一次可加多个。**无需重启**，约 10 秒自动加载 |
+| **管理** | 列出启用/停用任务。可**停用**（移到 `configs/temp/`，不删除，随时恢复）、**启用**、**编辑**、**删除**（需二次确认） |
+
+停用机制复用了项目原有的手工约定：`Config.check_update()` 只对 `configs/`
+做**非递归** glob，所以 `configs/temp/` 里的任务天然不会被加载。
+**这个目录不用预先创建** —— 第一次点「停用」时会自动建（`os.makedirs(..., exist_ok=True)`）。
+
+> **跨网络访问**：如果本机加入了 Tailscale，`host: 0.0.0.0` 之后手机也能用
+> `http://<Tailscale IP>:5000` 直连。防火墙记得放行该端口。
+> iOS 上 Loon 之类会与 Tailscale 抢 VPN 通道 —— 若那台路由器做了子网路由（site-to-site），
+> 手机**不用开 Tailscale**，连着那个 WiFi 就能访问。
+
+> **只想临时加个主播、不想动 DMR 主进程**：`python tools\webui_standalone.py`
+> 起一个独立控制台（默认 5001），同一份代码、同样的页面，只是看不到录制进度。
+> 它是应急工具，不是长期方案 —— 它的进程跟着那个终端走。
 
 ### 三层自启（生产机已配好，换机器要重建）
 
@@ -302,25 +358,29 @@ Start_DMR.bat
 | **看状态** | 双击 `DMR-看实时日志.bat`，或 `python tools/dmr-status.ps1` |
 | **回看录播** | 打开项目里的 `index.html`（每天 06:00 自动重建）。想立刻生成：`python tools\build_index.py --open` |
 | **磁盘快满了** | 不用管——低于 60GB 会自动删已渲染完的源视频；低于 20GB 会暂停开新任务并发通知 |
-| **停用主播** | **两步**：① 配置挪进 `configs/temp/` ② `python tools/purge_task_state.py --apply` |
-| **重新启用** | 配置从 `configs/temp/` 挪回 `configs/`（热加载）。历史状态没了，进度从头记 |
+| **停用主播** | 打开 Web 控制台 → 「管理」→ 点**停用**（文件移到 `configs/temp/`，不删）。没有 WebUI 时手工做同样的两件事：① 配置挪进 `configs/temp/` ② `python tools/purge_task_state.py --apply` |
+| **重新启用** | 「管理」→ 点**启用**（从 `configs/temp/` 挪回，热加载）。手工则是把配置挪回 `configs/`。历史状态没了，进度从头记 |
 | **改全局配置** | 改 `configs/global.yml` → **重启 DMR** |
 | **重启** | 双击 **`Restart_DMR.bat`**（= `python tools/restart_dmr.py`）：停守护 → 优雅停 DMR → 重新拉起 → 验证。别只关窗口，守护会 10 秒后重拉 |
 | **改完代码** | 跑测试 → **重启 DMR**（代码不热加载） |
 
-**桌面脚本**（生产机 `C:\Users\Administrator\Desktop\`）：
+**桌面快捷方式**（生产机 `C:\Users\Administrator\Desktop\`，
+名字就是 `DMR-启动` 这样，是 **.lnk** 不是 .bat）：
 
 ```
-DMR-启动.bat          拉起 DMR（已在跑会安全跳过，不会双开）
-DMR-停止.bat          优雅停止（含录制子进程）
-DMR-看实时日志.bat     滚动日志 + 定期状态行
-DMR-添加主播.bat      剪贴板里的链接 → 新任务
-DMR-重启后检查.bat     重启后自检：自动登录、会话位置、窗口可见性
-DMR-推送全部.bat      推两个仓库（公开脱敏 + 私有完全体）
+DMR-启动          拉起 DMR（已在跑会安全跳过，不会双开）
+DMR-停止          优雅停止（含录制子进程）
+DMR-重启          改完代码/配置后优雅重启（= Restart_DMR.bat）
+DMR-看实时日志     滚动日志 + 定期状态行
+DMR-添加主播       剪贴板里的链接 → 新任务
+DMR-重启后检查     重启后自检：自动登录、会话位置、窗口可见性
+DMR-体检          出任何问题先跑这个（Doctor.bat）
+DMR-推送全部       推两个仓库（公开脱敏 + 私有完全体）—— 需 --all 才建
 ```
 
 > 平时只有「添加主播」和「看实时日志」会用。启动/停止是应急操作 ——
 > 正常流程里开机自动起，不用碰。
+> 手机上则用 Web 控制台的「加主播」「管理」两页，等价于这两个桌面入口。
 
 ---
 

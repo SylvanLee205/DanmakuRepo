@@ -3,6 +3,13 @@
 {% block content %}
 <div class="card">
     <h2>{{ '编辑配置' if filename else '新增配置' }} {{ filename }}</h2>
+    {% if disabled %}
+    <div style="background-color: rgba(255, 165, 0, 0.1); border: 1px solid orange; color: orange; padding: 10px; border-radius: 4px; margin-bottom: 20px;">
+        这个任务当前是<strong>已停用</strong>状态（文件在 <code>configs/temp/</code>）。
+        保存会写回 <code>configs/temp/</code>，<strong>不会</strong>把它启用。
+        想恢复录制请回<a href="{{ url_for('tasks_manage') }}">任务管理</a>点「启用」。
+    </div>
+    {% endif %}
     {% if filename and filename.startswith('example-') %}
     <div style="background-color: rgba(255, 165, 0, 0.1); border: 1px solid orange; color: orange; padding: 10px; border-radius: 4px; margin-bottom: 20px;">
         这是一个示例文件，不支持保存修改。

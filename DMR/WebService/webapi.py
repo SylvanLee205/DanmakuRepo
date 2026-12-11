@@ -29,6 +29,10 @@ DISABLED_DIR = os.path.join('configs', 'temp')
 
 RE_TASK_URL_RID = re.compile(r'live\.douyin\.com/(\d{6,})')
 
+# 停用时为了不覆盖 temp/ 里已有的同名文件，会追加 -YYYYmmddHHMMSS。
+# 恢复时要把这个后缀摘掉，否则任务名变了、历史进度全对不上。
+RE_DISABLE_SUFFIX = re.compile(r'-\d{14}$')
+
 
 def _ensure_disabled_dir() -> str:
     os.makedirs(DISABLED_DIR, exist_ok=True)
@@ -73,8 +77,27 @@ def _list_task_files(directory: str) -> list:
         return []
     out = []
     for f in sorted(glob.glob(os.path.join(directory, 'DMR-*.yml'))):
-        out.append(os.path.basename(f))
+        base = os.path.basename(f)
+        # 原子写留下的临时文件不该出现在列表里。虽然 _atomic_write_text 用的是
+        # ``xxx.yml.tmp``（结尾不是 .yml，本来就不会被 glob 命中），这里再挡一次：
+        # 万一将来有人改成 ``.tmp.yml`` 的写法，也不会让半个文件冒充任务。
+        if base.endswith('.tmp'):
+            continue
+        out.append(base)
     return out
+
+
+def _taskname_of(filename: str) -> str:
+    """``DMR-xxx.yml`` → ``xxx``。
+
+    统一成一个函数而不是到处写 ``fn[len('DMR-'):-len('.yml')]``：
+    后者在文件名不符合该模式时会切出乱七八糟的结果（例如 ``DMR-.yml``
+    会得到空串，``abc.yml`` 会得到 ``c``）。
+    """
+    stem = filename[:-4] if filename.lower().endswith('.yml') else filename
+    if stem.startswith('DMR-'):
+        stem = stem[len('DMR-'):]
+    return stem
 
 
 def safe_config_name(name, *, must_yml=True):
@@ -178,16 +201,41 @@ class WebApi:
         app.secret_key = self.secret_key
         app.logger = self.logger
 
+        # ── Cookie 安全属性 ────────────────────────────────────────────
+        # SameSite=Lax：所有写操作（停用/删除/加主播）都是 POST，
+        # Lax 下浏览器不会把 Cookie 带进跨站 POST，等于挡住了 CSRF。
+        # 不要设成 None —— 那需要 Secure，而这里是 http 内网访问。
+        # HTTPOnly：XSS 也偷不到会话。
+        app.config.update(
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE='Lax',
+        )
+
         @app.route('/login', methods=['GET', 'POST'])
         def login():
             if request.method == 'POST':
-                username = request.form['username']
-                password = request.form['password']
-                if username == self.username and password == self.password:
+                # 用 .get 而不是 []：字段缺失时 form[] 会抛 KeyError → 500。
+                # 手机浏览器自动填充/代理改写都可能漏字段，不该白屏。
+                username = request.form.get('username', '')
+                password = request.form.get('password', '')
+                # 恒定时间比较：避免通过响应时间差逐字节猜口令
+                user_ok = secrets.compare_digest(
+                    str(username).encode('utf-8'),
+                    str(self.username).encode('utf-8'))
+                pass_ok = secrets.compare_digest(
+                    str(password).encode('utf-8'),
+                    str(self.password).encode('utf-8'))
+                if user_ok and pass_ok:
                     session['logged_in'] = True
+                    # 登录后跳回原来想去的页面（被 login_required 拦截时带过来的）
+                    nxt = request.args.get('next') or ''
+                    # 只接受站内相对路径，挡掉 //evil.com 这种开放重定向
+                    if nxt.startswith('/') and not nxt.startswith('//'):
+                        return redirect(nxt)
                     return redirect(url_for('index'))
-                else:
-                    return render_template('login.html', error='Invalid credentials')
+                self.logger.warning(f'Web 登录失败：用户名 {username!r} 来自 '
+                                    f'{request.remote_addr}')
+                return render_template('login.html', error='用户名或密码错误')
             return render_template('login.html')
 
         @app.route('/logout')
@@ -277,7 +325,7 @@ class WebApi:
             * 已存在的房间号明确标出来，不重复写文件。
             """
             from tools.add_room import (extract_web_rids, fetch_name,
-                                        sanitize, TEMPLATE)
+                                        sanitize, build_task_yaml)
 
             previews = []
             raw = ''
@@ -296,7 +344,7 @@ class WebApi:
                     rids = []
                     flash(f'解析失败：{e}', 'error')
 
-                # 现有房间号 → 文件名，用于查重（启用中 + 已停用都算）
+                # 现有房间号 → (文件名, 目录)，用于查重（启用中 + 已停用都算）
                 known = {}
                 for d in (TASK_DIR, DISABLED_DIR):
                     for fn in _list_task_files(d):
@@ -307,17 +355,13 @@ class WebApi:
                 for rid in rids:
                     item = {'rid': rid, 'name': '', 'exists': False,
                             'existing_file': '', 'disabled': False,
-                            'error': ''}
+                            'error': '', 'written': ''}
                     if rid in known:
                         fn, d = known[rid]
                         item['exists'] = True
                         item['existing_file'] = fn
                         item['disabled'] = (d == DISABLED_DIR)
-                        try:
-                            item['name'] = sanitize(
-                                fn[len('DMR-'):-len('.yml')])
-                        except Exception:
-                            item['name'] = ''
+                        item['name'] = _taskname_of(fn)
                         previews.append(item)
                         continue
 
@@ -328,32 +372,48 @@ class WebApi:
                         item['error'] = f'取主播名失败：{str(e)[:60]}'
 
                     if do_write:
-                        name = item['name'] or rid
-                        target = os.path.join(TASK_DIR, f'DMR-{name}.yml')
-                        if os.path.exists(target):
-                            # 同名不同房间（两个主播重名）→ 追加房间号后 4 位
-                            target = os.path.join(
-                                TASK_DIR,
-                                f'DMR-{name}-{rid[-4:]}.yml')
+                        # ⚠️ 名字为空时**必须**退回房间号。原来写的是
+                        #    ``name = item['name'] or rid``，但 item['name'] 可能
+                        #    是一串被 sanitize 成空的字符（比如全角符号），
+                        #    于是文件名变成 ``DMR-.yml`` —— 两个这样的任务互相覆盖。
+                        name = sanitize(item['name']) or rid
+                        item['name'] = name
+                        fname = f'DMR-{name}.yml'
+                        # 撞名（同主播不同房间，或同名文件已存在）→ 追加房间号后 4 位
+                        if (os.path.exists(os.path.join(TASK_DIR, fname))
+                                or os.path.exists(
+                                    os.path.join(DISABLED_DIR, fname))):
+                            fname = f'DMR-{name}-{rid[-4:]}.yml'
+                        target = os.path.join(TASK_DIR, fname)
+                        # 极端情况：加了后缀仍撞名。宁可报错也不覆盖别人的配置。
+                        if (os.path.exists(target)
+                                or os.path.exists(
+                                    os.path.join(DISABLED_DIR, fname))):
+                            item['error'] = f'文件名 {fname} 已存在，未覆盖'
+                            previews.append(item)
+                            continue
                         try:
-                            content = TEMPLATE.format(
-                                ts=time.strftime('%Y-%m-%d %H:%M'),
-                                name=name, rid=rid,
-                                url=f'https://live.douyin.com/{rid}')
-                            _atomic_write_text(target, content)
-                            item['written'] = os.path.basename(target)
+                            _atomic_write_text(target,
+                                               build_task_yaml(name, rid))
+                            item['written'] = fname
                         except Exception as e:
                             item['error'] = f'写入失败：{str(e)[:80]}'
                     previews.append(item)
 
                 if do_write:
                     done = [p for p in previews if p.get('written')]
+                    failed = [p for p in previews if p.get('error')]
                     if done:
                         flash(
                             f'已添加 {len(done)} 个主播：'
                             + '、'.join(p['name'] or p['rid'] for p in done)
                             + '。DMR 会在下个检查周期（约 10 秒）自动加载，无需重启。',
                             'success')
+                    if failed:
+                        flash(
+                            f'{len(failed)} 个未写入：'
+                            + '；'.join(f"{p['rid']}（{p['error']}）" for p in failed),
+                            'error')
                 elif not previews:
                     flash('没认出直播间地址。支持：直播间链接、分享文本、'
                           '短链、纯房间号。', 'error')
@@ -375,22 +435,24 @@ class WebApi:
                 meta = _read_task_meta(os.path.join(TASK_DIR, fn))
                 rows.append({
                     'filename': fn,
-                    'taskname': fn[len('DMR-'):-len('.yml')],
+                    'taskname': _taskname_of(fn),
                     'rid': meta.get('rid', ''),
                     'url': meta.get('url', ''),
                     'dltype': meta.get('dltype', ''),
                     'broken': not meta.get('ok', False),
+                    'error': meta.get('error', ''),
                     'disabled': False,
                 })
             for fn in _list_task_files(DISABLED_DIR):
                 meta = _read_task_meta(os.path.join(DISABLED_DIR, fn))
                 rows.append({
                     'filename': fn,
-                    'taskname': fn[len('DMR-'):-len('.yml')],
+                    'taskname': _taskname_of(fn),
                     'rid': meta.get('rid', ''),
                     'url': meta.get('url', ''),
                     'dltype': meta.get('dltype', ''),
                     'broken': not meta.get('ok', False),
+                    'error': meta.get('error', ''),
                     'disabled': True,
                 })
             return render_template('tasks_manage.html', rows=rows,
@@ -410,15 +472,31 @@ class WebApi:
                 return redirect(url_for('tasks_manage'))
             dst_dir = _ensure_disabled_dir()
             dst = os.path.join(dst_dir, fn)
-            # 目标已存在时加时间戳，绝不覆盖已有的那份
+            # 目标已存在时加时间戳，绝不覆盖已有的那份。
+            #
+            # ⚠️ 但**必须保住 ``DMR-`` 前缀**（2026-12-11 修）：
+            #    ``os.path.splitext`` 会把它切成 ``DMR-xxx`` + ``.yml``，
+            #    再拼成 ``DMR-xxx-20261211190000.yml`` —— 这个名字仍然以
+            #    ``DMR-`` 开头，``_list_task_files`` 还能列出来，没问题。
+            #    真正的问题在「启用」那一侧：见 task_enable 里的说明。
+            renamed = False
             if os.path.exists(dst):
                 stem, ext = os.path.splitext(fn)
                 dst = os.path.join(
                     dst_dir, f'{stem}-{time.strftime("%Y%m%d%H%M%S")}{ext}')
+                renamed = True
             try:
                 os.replace(src, dst)
-                flash(f'已停用 {fn}（文件已移到 configs/temp/，随时可恢复）。',
-                      'success')
+                if renamed:
+                    flash(
+                        f'已停用 {fn}。注意：temp/ 里已有同名文件，'
+                        f'这次存为 {os.path.basename(dst)} —— 恢复时任务名会变成 '
+                        f'{_taskname_of(os.path.basename(dst))}，'
+                        f'历史进度对不上。想保持原名请先在任务管理里删掉 temp/ '
+                        f'里的旧副本。', 'error')
+                else:
+                    flash(f'已停用 {fn}（文件已移到 configs/temp/，随时可恢复）。',
+                          'success')
             except Exception as e:
                 flash(f'停用失败：{e}', 'error')
             return redirect(url_for('tasks_manage'))
@@ -434,13 +512,38 @@ class WebApi:
             if not os.path.exists(src):
                 flash(f'configs/temp/{fn} 不存在。', 'error')
                 return redirect(url_for('tasks_manage'))
-            dst = os.path.join(TASK_DIR, fn)
+
+            # 恢复时把「停用撞名」打上的 -YYYYmmddHHMMSS 后缀去掉，
+            # 否则 DMR 会当成一个新任务（任务名 = 文件名去前缀），
+            # 之前记的录制进度/待上传队列全对不上（logs/dmr_state.db 按任务名索引）。
+            #
+            # 注意要在**去掉 .yml 之后**再匹配，否则 ``$`` 永远对不上
+            # （文件名以 ``.yml`` 结尾，不是以那 14 位数字结尾）。
+            target_fn = fn
+            ext = '.yml' if fn.lower().endswith('.yml') else ''
+            stem = fn[:len(fn) - len(ext)] if ext else fn
+            m = RE_DISABLE_SUFFIX.search(stem)
+            if m:
+                restored = stem[:m.start()] + ext
+                if safe_config_name(restored):
+                    target_fn = restored
+
+            dst = os.path.join(TASK_DIR, target_fn)
             if os.path.exists(dst):
-                flash(f'configs/{fn} 已存在，请先处理同名文件。', 'error')
+                if target_fn != fn:
+                    flash(
+                        f'configs/{target_fn} 已存在（同一主播的另一个副本），'
+                        f'无法按原名恢复。请先决定保留哪一份。', 'error')
+                else:
+                    flash(f'configs/{fn} 已存在，请先处理同名文件。', 'error')
                 return redirect(url_for('tasks_manage'))
             try:
                 os.replace(src, dst)
-                flash(f'已启用 {fn}。DMR 会在下个检查周期自动加载。', 'success')
+                if target_fn != fn:
+                    flash(f'已启用 {fn}，并恢复成原名 {target_fn}。'
+                          f'DMR 会在下个检查周期自动加载。', 'success')
+                else:
+                    flash(f'已启用 {fn}。DMR 会在下个检查周期自动加载。', 'success')
             except Exception as e:
                 flash(f'启用失败：{e}', 'error')
             return redirect(url_for('tasks_manage'))
@@ -465,6 +568,14 @@ class WebApi:
                         removed.append(d)
                     except Exception as e:
                         flash(f'删除 {p} 失败：{e}', 'error')
+                # 顺手清掉原子写可能留下的残骸（正常流程不会有，
+                # 但崩溃/断电后可能剩一个 xxx.yml.tmp）
+                tmp = p + '.tmp'
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
             if removed:
                 flash(f'已彻底删除 {fn}（配置文件；已有录播文件不受影响）。',
                       'success')
@@ -480,9 +591,14 @@ class WebApi:
         @app.route('/config/edit/<filename>', methods=['GET', 'POST'])
         @self.login_required
         def config_edit(filename):
-            config_dir = 'configs'
+            config_dir = TASK_DIR
             content = ""
             check_result = None
+            # 「停用」的任务在 configs/temp/，任务管理页的「编辑」链接同样指向这里。
+            # 旧实现只在 configs/ 查，于是点停用任务的编辑必然 File not found ——
+            # 用户得先启用再编辑，非常反直觉。现在两个目录都找，
+            # 并且**保存回原目录**：编辑一个停用中的任务不会把它偷偷启用。
+            in_disabled_dir = False
 
             # filename 为 None = 新建（config_create 直接调用本函数）
             if filename is not None:
@@ -490,22 +606,31 @@ class WebApi:
                 if filename is None:
                     flash('非法的配置文件名。', 'error')
                     return redirect(url_for('config_list'))
-            
+
             if filename:
                 filepath = os.path.join(config_dir, filename)
                 if not os.path.exists(filepath):
-                    flash(f'File {filename} not found.', 'error')
-                    return redirect(url_for('config_list'))
-                
+                    alt = os.path.join(DISABLED_DIR, filename)
+                    if os.path.exists(alt):
+                        filepath = alt
+                        in_disabled_dir = True
+                    else:
+                        flash(f'File {filename} not found.', 'error')
+                        return redirect(url_for('config_list'))
+
                 if request.method == 'GET':
-                    with open(filepath, 'r', encoding='utf-8') as f:
-                        content = f.read()
+                    try:
+                        with open(filepath, 'r', encoding='utf-8') as f:
+                            content = f.read()
+                    except OSError as e:
+                        flash(f'读取 {filename} 失败：{e}', 'error')
+                        return redirect(url_for('config_list'))
 
             if request.method == 'POST':
-                content = request.form['content']
+                content = request.form.get('content', '')
                 # Normalize line endings to avoid triple spacing (CRLF -> LF)
                 content = content.replace('\r\n', '\n')
-                action = request.form['action']
+                action = request.form.get('action', '')
                 new_filename = request.form.get('new_filename', filename)
 
                 # 表单里的新文件名同样来自用户输入，必须过一遍白名单
@@ -513,7 +638,7 @@ class WebApi:
                 if new_filename is None:
                     flash('非法的配置文件名（只允许 configs/ 下的单层 .yml）。', 'error')
                     return redirect(url_for('config_list'))
-                
+
                 # Validation
                 try:
                     yaml.safe_load(content)
@@ -522,24 +647,44 @@ class WebApi:
                 except Exception as e:
                     valid = False
                     check_result = f"YAML Error: {e}"
-                
+
                 if action == 'save':
                     if filename and filename.startswith('example-'):
                         flash('示例文件不支持修改。', 'error')
                         return redirect(url_for('config_list'))
-                    
+
                     if valid:
                         if not new_filename.endswith('.yml'):
-                             new_filename += '.yml'
-                        
-                        save_path = os.path.join(config_dir, new_filename)
+                            new_filename += '.yml'
+
+                        # 保存目录 = 原目录（新建则写 configs/）
+                        save_dir = DISABLED_DIR if in_disabled_dir else config_dir
+                        save_path = os.path.join(save_dir, new_filename)
+
+                        # ⚠️ 改名时旧文件必须删掉，否则会留下两份同房间号的配置
+                        #    （DMR 会把它们当成两个任务，同一场直播录两遍）。
+                        renamed = bool(filename) and new_filename != filename
+                        if renamed:
+                            other_dir = DISABLED_DIR if in_disabled_dir else TASK_DIR
+                            if os.path.exists(os.path.join(other_dir, new_filename)):
+                                flash(
+                                    f'另一侧已存在 {new_filename}'
+                                    f'（{"启用中" if in_disabled_dir else "已停用"}），'
+                                    f'改名冲突，请先处理那个文件。', 'error')
+                                return redirect(url_for('config_list'))
+                            if os.path.exists(save_path):
+                                flash(f'{new_filename} 已存在，无法改名保存。', 'error')
+                                return redirect(url_for('config_list'))
                         try:
                             # 原子写：写一半崩溃不至于毁掉一份能用的任务配置
                             # （DMR 会热加载 configs/，坏文件会让任务消失）
-                            tmp = save_path + '.tmp'
-                            with open(tmp, 'w', encoding='utf-8') as f:
-                                f.write(content)
-                            os.replace(tmp, save_path)
+                            _atomic_write_text(save_path, content)
+                            if renamed:
+                                try:
+                                    os.remove(os.path.join(save_dir, filename))
+                                except OSError as e:
+                                    flash(f'新文件已写好，但旧文件 {filename} '
+                                          f'删除失败：{e}', 'error')
                             flash(f'Config {new_filename} saved successfully.', 'success')
                             return redirect(url_for('config_list'))
                         except Exception as e:
@@ -547,7 +692,9 @@ class WebApi:
                     else:
                         flash('Invalid YAML format. Please fix errors before saving.', 'error')
 
-            return render_template('config_edit.html', filename=filename, content=content, check_result=check_result)
+            return render_template('config_edit.html', filename=filename,
+                                   content=content, check_result=check_result,
+                                   disabled=in_disabled_dir)
 
         @app.route('/config/delete/<filename>', methods=['POST'])
         @self.login_required
@@ -704,16 +851,32 @@ class WebApi:
         }
 
     def start_helper(self):
-        self.webapp = self.create_app()
-        self.webapp.run(host=self.host, port=self.port, debug=False, use_reloader=False)
+        try:
+            self.webapp = self.create_app()
+            self.webapp.run(host=self.host, port=self.port,
+                            debug=False, use_reloader=False)
+        except OSError as e:
+            # 最常见的两个：端口被占（10048/10013）、没有绑定该地址的权限。
+            # 这个函数跑在 daemon 线程里，异常默认只会往 stderr 吐一段 traceback，
+            # 主程序照常跑、日志里也没有「WebUI 挂了」的明确记录 ——
+            # 用户只会看到「网页打不开」。这里必须留下一条能查的 ERROR。
+            self.logger.error(
+                f'Web UI 启动失败（{self.host}:{self.port}）：{e}。'
+                f'可能原因：端口被占用，或该地址没有监听权限。'
+                f'WebUI 不可用，但录制/渲染/上传不受影响。')
+        except Exception as e:                                   # noqa: BLE001
+            self.logger.error(f'Web UI 启动异常：{type(e).__name__}: {e}')
 
     def start(self):
-        self.webapp_thread = threading.Thread(target=self.start_helper, daemon=True)
+        self.webapp_thread = threading.Thread(target=self.start_helper,
+                                             daemon=True,
+                                             name='DMR-WebUI')
         self.webapp_thread.start()
+        self.stoped = False
         self.logger.info(f'DanmakuRepo started at http://{self.host}:{self.port}')
 
     def stop(self):
         self.stoped = True
-        # Flask doesn't have a clean stop method when running with .run(), 
-        # but since it's a daemon thread, it will die when main process dies.
-        # Alternatively, we could use a production server like waitress/gunicorn but that adds dependencies.
+        # Flask 用 .run() 起来时没有干净的停止方式；线程是 daemon，
+        # 主进程退出时它会跟着结束。要做到真正可控得换 waitress/gunicorn，
+        # 但那会多一个依赖，而这里的需求只是"别拖住进程退出"。

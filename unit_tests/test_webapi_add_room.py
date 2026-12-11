@@ -250,6 +250,109 @@ class TestRemoveRequiresConfirm(WebApiTestBase):
                          data={'confirm': 'yes'})
         self.assertFalse(os.path.exists('configs/temp/DMR-某主播.yml'))
 
+    def test_removes_leftover_tmp(self):
+        """崩溃留下的 xxx.yml.tmp 应顺手清掉，不留垃圾。"""
+        self.write_task('DMR-某主播.yml')
+        with open(os.path.join('configs', 'DMR-某主播.yml.tmp'),
+                  'w', encoding='utf-8') as f:
+            f.write('half')
+        self.client.post('/tasks/remove/DMR-某主播.yml',
+                         data={'confirm': 'yes'})
+        self.assertFalse(os.path.exists('configs/DMR-某主播.yml.tmp'))
+
+
+class TestDisableSuffixRoundTrip(WebApiTestBase):
+    """停用撞名加的时间戳后缀，启用时必须摘掉。
+
+    ★ 2026-12-11：DMR 的任务名 = 文件名去掉 ``DMR-`` 前缀。
+    停用时若 temp/ 已有同名文件，会存成 ``DMR-xxx-20261211190000.yml``；
+    直接「启用」会让任务名变成 ``xxx-20261211190000``，
+    ``logs/dmr_state.db`` 里按任务名记的录制进度/待上传队列全部对不上。
+    """
+
+    def test_suffix_stripped_on_enable(self):
+        ts_name = 'DMR-某主播-20261211190000.yml'
+        self.write_task(ts_name, disabled=True)
+        r = self.client.post('/tasks/enable/%s' % ts_name,
+                             follow_redirects=True)
+        self.assertTrue(os.path.exists('configs/DMR-某主播.yml'),
+                        '启用后应恢复成原名 DMR-某主播.yml')
+        self.assertFalse(os.path.exists('configs/%s' % ts_name))
+        self.assertIn('原名', r.get_data(as_text=True))
+
+    def test_suffix_not_stripped_for_legit_name(self):
+        """正常名字里的数字不能被误当成时间戳后缀。"""
+        self.write_task('DMR-主播2026.yml', disabled=True)
+        self.client.post('/tasks/enable/DMR-主播2026.yml')
+        self.assertTrue(os.path.exists('configs/DMR-主播2026.yml'),
+                        '14 位纯数字才算时间戳，主播2026 不该被动')
+
+    def test_suffix_stripped_but_target_busy(self):
+        """摘掉后缀后撞上正在跑的任务 → 必须拒绝，不能覆盖。"""
+        self.write_task('DMR-某主播.yml', content=GOOD_TASK)
+        self.write_task('DMR-某主播-20261211190000.yml', disabled=True)
+        r = self.client.post('/tasks/enable/DMR-某主播-20261211190000.yml',
+                             follow_redirects=True)
+        self.assertIn('已存在', r.get_data(as_text=True))
+        self.assertTrue(os.path.exists('configs/DMR-某主播.yml'))
+        self.assertTrue(os.path.exists('configs/temp/DMR-某主播-20261211190000.yml'))
+
+
+class TestEditDisabledTask(WebApiTestBase):
+    """已停用任务的「编辑」链接必须能用，而且保存回 temp/。
+
+    ★ 2026-12-11 修：``config_edit`` 原来只查 ``configs/``，
+    任务管理页给停用任务也生成了「编辑」链接 → 一点就 File not found。
+    """
+
+    def test_can_open_disabled_task(self):
+        self.write_task('DMR-已停.yml', disabled=True)
+        r = self.client.get('/config/edit/DMR-已停.yml')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('123456789012', r.get_data(as_text=True))
+
+    def test_edit_disabled_stays_in_temp(self):
+        """编辑停用任务后仍留在 temp/，不会被偷偷启用。"""
+        self.write_task('DMR-已停.yml', disabled=True)
+        self.client.post('/config/edit/DMR-已停.yml', data={
+            'content': GOOD_TASK.replace('123456789012', '222222222'),
+            'action': 'save',
+        })
+        self.assertTrue(os.path.exists('configs/temp/DMR-已停.yml'),
+                        '保存应写回 temp/，不启用')
+        self.assertFalse(os.path.exists('configs/DMR-已停.yml'),
+                         '不能把停用任务写到启用区')
+        with open('configs/temp/DMR-已停.yml', encoding='utf-8') as f:
+            self.assertIn('222222222', f.read())
+
+    def test_rename_removes_old_file(self):
+        """改名保存后旧文件必须删掉，否则同房间会录两遍。"""
+        self.write_task('DMR-旧名.yml')
+        self.client.post('/config/edit/DMR-旧名.yml', data={
+            'content': GOOD_TASK, 'action': 'save',
+            'new_filename': 'DMR-新名.yml',
+        })
+        self.assertTrue(os.path.exists('configs/DMR-新名.yml'))
+        self.assertFalse(os.path.exists('configs/DMR-旧名.yml'),
+                         '改名后旧文件残留 → DMR 会当成两个任务')
+
+    def test_rename_into_busy_name_is_refused(self):
+        """改名目标已存在 → 拒绝，两个文件都不能被动。"""
+        self.write_task('DMR-旧名.yml')
+        self.write_task('DMR-占用.yml')
+        r = self.client.post('/config/edit/DMR-旧名.yml', data={
+            'content': GOOD_TASK, 'action': 'save',
+            'new_filename': 'DMR-占用.yml',
+        }, follow_redirects=True)
+        self.assertIn('已存在', r.get_data(as_text=True))
+        self.assertTrue(os.path.exists('configs/DMR-旧名.yml'))
+        self.assertTrue(os.path.exists('configs/DMR-占用.yml'))
+
+    def test_missing_task_still_reports(self):
+        r = self.client.get('/config/edit/DMR-真的没有.yml',
+                            follow_redirects=True)
+        self.assertIn('not found', r.get_data(as_text=True))
+
 
 class TestPathTraversalGuard(WebApiTestBase):
     """所有新路由的文件名都必须经过 safe_config_name。

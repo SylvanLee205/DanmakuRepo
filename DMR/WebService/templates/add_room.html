@@ -23,6 +23,12 @@ https://v.douyin.com/xxxxxx/">{{ raw }}</textarea>
 {% if previews %}
 <div class="card">
     <h2>{{ '添加结果' if wrote else '预览' }}</h2>
+    {% if not wrote %}
+    <p style="color:#888; font-size:0.9em; margin-top:-8px;">
+        下面是识别结果。<strong>还没有写入任何文件</strong> ——
+        确认无误后点最下面的按钮才真正添加。
+    </p>
+    {% endif %}
     <div class="table-scroll">
     <table>
         <thead>
@@ -40,6 +46,9 @@ https://v.douyin.com/xxxxxx/">{{ raw }}</textarea>
                 </td>
                 <td><code>{{ p.rid }}</code></td>
                 <td>
+                    {# 顺序要紧：written（真写入了）必须排在 exists 之前判断，
+                       否则同一次请求里既「已存在」又「已写入」时显示会错乱。
+                       实际上两者互斥 —— 查重命中就 continue 了。 #}
                     {% if p.written %}
                         <span class="status-badge status-running">已写入</span>
                         <div style="font-size:0.8em; color:#888; margin-top:4px;">
@@ -67,11 +76,18 @@ https://v.douyin.com/xxxxxx/">{{ raw }}</textarea>
     </div>
 
     {% if not wrote %}
+    {% set addable = previews | rejectattr('exists') | rejectattr('error') | list %}
+    {% if addable %}
     <form method="post" action="{{ url_for('add_room') }}" style="margin-top:16px;">
         <input type="hidden" name="text" value="{{ raw }}">
         <input type="hidden" name="action" value="write">
-        <button type="submit">确认添加这些主播</button>
+        <button type="submit">确认添加 {{ addable|length }} 个主播</button>
     </form>
+    {% else %}
+    <p style="color:#888; margin-top:16px;">
+        没有可添加的新主播（都已存在或有错误）。
+    </p>
+    {% endif %}
     {% endif %}
 </div>
 {% endif %}
