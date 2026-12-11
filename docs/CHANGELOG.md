@@ -8,6 +8,105 @@
 
 ---
 
+## 修复：手机端三个页面显示异常（2026-12-11 晚）
+
+用户从手机截图报了三处问题：
+
+1. **概况页**的「状态」列徽章显示很怪；
+2. **任务管理页**有一大块空行，后面三列离得很远，还要往右滑才能看完；
+3. **配置文件管理页**的「编辑 / 删除」排版很怪。
+
+排查下来根因不在某一行 CSS，而是**「CSS 写好了、模板没接线」**——
+上一轮加的卡片化规则依赖 `<td data-label="…">` 和 `td.cell-actions`，
+但四个模板里一处都没加，所以小屏下还是被当成普通表格压缩。
+
+全部改动通过 **769** 个单元测试（原 761 + 新增 8 个布局接线断言）。
+
+### 一、三个问题的各自成因
+
+**1. 状态徽章「显示很怪」**
+
+`.status-badge` 没有 `white-space: nowrap`。窄列里浏览器把
+「录制中」折成「录制/中」两行，再被 `.status-badge` 的 padding 包一层，
+在 #1e1e1e 的卡片上就是一个看不出内容的黑块。
+「未开播 / 已停用」更糟：底色是纯黑 `#000`，压在 `#232323` 的卡片上
+几乎只剩一圈极暗的边框。
+
+修复：
+
+- `.status-badge` 加 `display: inline-block` + `white-space: nowrap`；
+- `.status-stopped` 改成 `#2f2f2f` 底 + `#a8a8a8` 字 + `#454545` 边框，
+  既能看出是个标签，又保持"非活动"的视觉重量。
+
+**2. 任务管理页「一大块空行 + 后三列离得很远 + 必须右滑」**
+
+三个原因叠在一起：
+
+- 操作列带**内联** `style="white-space:nowrap"`。内联样式优先级高于媒体查询，
+  三种按钮永远排一行，把整张表撑到 500px 以上 → 只能横向滑；
+- `.card table` 要占满 100%，浏览器只能把其余列压到极窄 →
+  「主播 / 任务」那列折成三四行，行高被撑成一大块空白；
+- 上一轮的卡片化规则虽已写好，但模板没有 `data-label`，
+  `td[data-label]::before` 一条都不生效，"标签：值"退化成裸值。
+
+修复：
+
+- 操作列改为 `class="cell-actions"`，内联 `white-space:nowrap` 全部删掉；
+  桌面端的间距移到样式表里（`td.cell-actions > * + * { margin-left: 12px }`），
+  小屏由媒体查询改成 `flex` + `gap` 靠右；
+- 四个模板的 `<td>` 全部补 `data-label`，
+  **包括 `index.html` / `tasks.html` 里由 JS 每秒重建表格用的模板字符串**
+  —— 只改静态模板的话，首屏正常、一秒后全部退回无标签状态；
+- 「标签：值」从 `flex + space-between` 改成 `grid`：
+  标签列固定 `4.5em`、值紧跟其后左对齐。
+  `space-between` 会把值顶到卡片最右边缘，四个字的内容横跨 400px，
+  这就是用户说的"离得很远"。
+- 卡片 `tr` 加 `box-sizing: border-box`：`tr` 变 block 后是 content-box，
+  `padding: 10px 12px` + `border-left: 3px` 会额外加到 100% 之外，
+  整张卡片比容器宽 20 多像素 —— 这就是"还得往右滑一下"的残余原因。
+
+**3. 配置文件管理页「编辑 / 删除排版很怪」**
+
+同样是操作列没有 `cell-actions`，两个 `<a>` 在窄列里被压得各占一行、
+位置还不齐。加了 `cell-actions` 后独占一行靠右排，
+两个链接间距统一由 `gap` 控制，不再靠 `margin-left`。
+
+### 二、顺带修的四处
+
+- **长文件名撑破卡片**：`DMR-xxx-20261211190000.yml` 这种没有空格的字符串，
+  浏览器不会主动断行。给 `td` 内的 `code` / `a` / `span` 加
+  `overflow-wrap: anywhere`。
+- **多子元素单元格被挤成竖线**：`data-label` 用 grid 后，
+  一格里有多个子元素（比如徽章 + 下面一行说明文字）时，
+  后面的子元素会掉进 4.5em 宽的标签列。加 `> * { grid-column: 2 }` 固定。
+- **中等宽度仍会撑破页面**：`.table-scroll` 之前只在媒体查询里出现，
+  720~900px（平板竖屏、手机横屏）表格溢出时会把整页撑宽。
+  给它补上 `overflow-x: auto`，小屏再改回 `visible`（那时已是卡片布局）。
+- **模板 / 静态文件热更新**：`debug=False` 下 Flask 会缓存已编译模板，
+  改完样式刷新还是旧的，排查界面问题时白白多绕一圈。
+  开 `TEMPLATES_AUTO_RELOAD` + `SEND_FILE_MAX_AGE_DEFAULT = 0`。
+
+### 三、新增的 8 个防回归断言
+
+`TestMobileLayoutWiring`（`unit_tests/test_webapi_add_room.py`）。
+这些断言的价值不在"测样式"，而在**防止下次改模板又把标签摘掉**：
+
+| 断言 | 防的是什么 |
+|---|---|
+| `test_index_static_template_has_data_labels` | 概况页四个 `data-label` 齐全，且任务名不当标签 |
+| `test_index_inline_js_keeps_data_labels` | 每个标签在静态模板 + `refreshTasks()` 里**各出现一次** |
+| `test_tasks_page_js_keeps_data_labels` | 任务页四张表同样两处齐全 |
+| `test_tasks_manage_has_data_labels_and_actions` | 管理页有标签、操作列带 `cell-actions` |
+| `test_config_list_has_data_labels_and_actions` | 配置页同上 |
+| `test_disabled_task_row_also_wired` | 停用任务行走同一段模板，也要接线 |
+| `test_stylesheet_has_card_rules` | 卡片化四条关键规则存在 |
+| `test_status_badge_does_not_wrap` | 徽章 `nowrap` + `inline-block` 不被改掉 |
+
+另外每个页面都断言 `html` 里**没有** `white-space:nowrap` ——
+内联样式一旦回流，媒体查询就失效了。
+
+---
+
 ## 修复与加固：WebUI 上线后的一轮代码审查（2026-12-11）
 
 WebUI 用了一天之后做了一次地毯式复查，找出 8 个真问题。

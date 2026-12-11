@@ -53,6 +53,15 @@ table { width: 100%; border-collapse: collapse; margin-top: 10px; }
 th, td { text-align: left; padding: 12px; border-bottom: 1px solid var(--border-color); }
 th { color: var(--secondary-color); }
 
+/* 表格外层容器：宽屏时是普通块（无副作用），
+   中等宽度（720~900px，比如平板竖屏、手机横屏）表格仍可能超出，
+   让它自己横向滚动，而不是把整个页面撑宽。
+   小屏会被下面的媒体查询改回 overflow: visible（改成卡片布局了）。 */
+.table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
 input, textarea, select {
     background-color: #2c2c2c;
     border: 1px solid var(--border-color);
@@ -95,9 +104,27 @@ button.mini:hover { background-color: #4a4a4a; opacity: 1; }
     border-radius: 4px;
     font-size: 0.8em;
     font-weight: bold;
+    /* 徽章是「一个词」，绝不能折行 —— 窄列里折成两行会变成
+       一个方块糊在那儿，这就是手机上「状态列显示很怪」的直接原因 */
+    display: inline-block;
+    white-space: nowrap;
+    line-height: 1.4;
 }
 .status-running { background-color: #4caf50; color: white; }
-.status-stopped { background-color: #000000; color: #888888; border: 1px solid #333333; }
+/* 「未开播 / 已停用」原来用纯黑 #000 打底，放在 #232323 的卡片上几乎没有
+   对比度，只剩一圈极暗的边框 —— 手机上看就是"一块看不懂的黑方块"。
+   改成深灰底 + 中灰字，既能看出是个标签，又保持"非活动"的视觉重量。 */
+.status-stopped {
+    background-color: #2f2f2f;
+    color: #a8a8a8;
+    border: 1px solid #454545;
+}
+
+/* 操作列（编辑/删除/停用…）：桌面端不折行，元素之间统一留白。
+   移动端会重写成 flex 靠右 + gap，见下面媒体查询。 */
+td.cell-actions { white-space: nowrap; }
+td.cell-actions > * + * { margin-left: 12px; }
+td.cell-actions a { text-decoration: none; }
 
 .flash-messages {
     margin-bottom: 20px;
@@ -163,7 +190,7 @@ button.mini:hover { background-color: #4a4a4a; opacity: 1; }
 
 /* ── 移动端适配 ────────────────────────────────────────────
    这个 WebUI 的主要使用场景是「手机在外面加主播」，所以
-   小屏可读性优先于桌面布局：导航换行、表格横向可滚、
+   小屏可读性优先于桌面布局：导航换行、表格变卡片、
    输入框字号 ≥16px（低于 16px 时 iOS 会自动放大页面）。
    ──────────────────────────────────────────────────────── */
 @media (max-width: 720px) {
@@ -182,11 +209,122 @@ button.mini:hover { background-color: #4a4a4a; opacity: 1; }
     .card { padding: 14px; }
     header { margin-bottom: 1rem; padding: 0.8rem 0; }
 
-    /* 表格在手机上必然溢出，让它自己滚而不是撑破页面 */
-    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    th, td { padding: 8px 10px; font-size: 0.9em; }
+    /* ── 表格 → 卡片 ────────────────────────────────────────
+       手机竖屏宽 375~430px，装不下 4~5 列。原来的问题是：
+         * 「操作」列 white-space:nowrap → 整张表被撑宽 → 必须横向滑
+         * 表格要占满 100%，浏览器只能把其余列压窄 → 主播名折成
+           好几行，行高被撑得很大（看起来"一大块空行"）
+         * 偏偏只有四个字的内容，横向却铺得很开（"后面三个离得很远"）
+       所以小屏下不再用表格语义布局，每行改成一张卡片：
+         第一列 = 卡片标题，其余列 = 「标签：值」，操作按钮单独靠右。
+       标签来自 <td data-label="...">，没写就只显示值。
+       ──────────────────────────────────────────────────── */
+    .card table {
+        display: block;
+        width: 100%;
+        margin-top: 6px;
+    }
+    .card table thead { display: none; }
+    .card table tbody, .card table tr, .card table td { display: block; }
+    /* border-box：tr 变成 block 后是 content-box，padding 12px×2 + border 3px
+       会额外加到 100% 宽度之外，整张卡片比容器宽出 20 多像素 ——
+       表现就是手机上仍然能往右滑一点点，右边内容被切掉一条。 */
+    .card table tr, .card table td { box-sizing: border-box; }
+    .card table tr {
+        background: #232323;
+        border: 1px solid var(--border-color);
+        border-left: 3px solid var(--accent-color);
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 10px;
+    }
+    .card table tr:last-child { margin-bottom: 0; }
+    .card table td {
+        border: none;
+        padding: 1px 0;
+        font-size: 0.92em;
+        line-height: 1.5;
+        white-space: normal;      /* 关键：解除操作列的 nowrap */
+        word-break: break-word;
+    }
+    /* 长文件名 / 长链接里没有空格，浏览器只会整段硬塞出去 ——
+       必须允许任意位置断行，否则卡片右侧会被撑破。 */
+    .card table td code,
+    .card table td a,
+    .card table td span { overflow-wrap: anywhere; }
+
+    /* 第一列当标题：不显示标签，字号大一点 */
+    .card table td:first-child {
+        font-size: 1em;
+        font-weight: 600;
+        margin-bottom: 4px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid var(--border-color);
+    }
+    /* 但「无数据」提示行没有后续列，别给它加分隔线 */
+    .card table td:only-child {
+        margin-bottom: 0;
+        padding-bottom: 0;
+        border-bottom: none;
+    }
+
+    /* 「标签：值」两栏对齐。
+       用 grid 而不是 flex + space-between：space-between 会把值顶到卡片
+       最右边缘，一列四个字的内容横跨整个 400px 宽，看着就是「离得很远」。
+       grid 固定标签列宽（4.5em 刚好装下「直播间」三个字），值紧跟在后面
+       左对齐，视线不用来回跳。 */
+    .card table td[data-label] {
+        display: grid;
+        grid-template-columns: 4.5em minmax(0, 1fr);
+        align-items: baseline;
+        gap: 2px 10px;
+        padding: 2px 0;
+    }
+    .card table td[data-label]::before {
+        content: attr(data-label);
+        color: #8a8a8a;
+        font-size: 0.85em;
+        white-space: nowrap;
+    }
+    /* 值（可能是元素，也可能是裸文本）统一左对齐并允许折行。
+       grid-column: 2 是关键：一格里有多个子元素时（比如「状态」徽章
+       后面还跟一行说明文字），没有它后面的子元素会掉到第一列 ——
+       那一列只有 4.5em 宽，字会被挤成一条竖线。 */
+    .card table td[data-label] > * {
+        grid-column: 2;
+        text-align: left;
+        min-width: 0;
+    }
+
+    /* 操作列：独占一行，按钮/链接靠右排。
+       桌面端的 margin-left 间距在这里全部清零，改用 flex gap 统一。 */
+    .card table td.cell-actions {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px 16px;
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border-color);
+        white-space: normal;
+    }
+    .card table td.cell-actions > * { margin-left: 0 !important; }
+    .card table td.cell-actions a,
+    .card table td.cell-actions button { flex: 0 0 auto; }
+
+    /* 卡片模式下状态徽章就是一个小标签，别让它被拉满整格 */
+    .card table .status-badge { justify-self: start; align-self: center; }
+
+    /* 卡片模式下不需要横向滚动条了 */
+    .table-scroll { overflow: visible; }
 
     /* iOS 上 input < 16px 会触发自动缩放，跳一下很难受 */
     input, textarea, select { font-size: 16px; }
-    button { width: 100%; padding: 12px; }
+
+    /* 注意：button 不再设 width:100%。
+       原来无条件全宽，导致表格操作列的「停用/编辑/删除」各占一整行，
+       一张卡片能拉出三屏高。只在表单里（form > button）才全宽。 */
+    form > button { width: 100%; padding: 12px; }
+    button.mini, td.cell-actions button { width: auto; padding: 5px 14px; }
 }

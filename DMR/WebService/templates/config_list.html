@@ -16,20 +16,20 @@
     <table>
         <thead>
             <tr>
-                <th>文件名</th>
                 <th>任务名</th>
+                <th>文件名</th>
                 <th>操作</th>
             </tr>
         </thead>
         <tbody>
             {% for config in configs %}
             <tr>
-                <td>{{ config.filename }}</td>
                 <td>{{ config.taskname }}</td>
-                <td>
+                <td data-label="文件名"><code style="font-size:0.82em;">{{ config.filename }}</code></td>
+                <td class="cell-actions">
                 <a href="{{ url_for('config_edit', filename=config.filename) }}">编辑</a>
                  {% if not config.filename.startswith('example-') %}
-                 <a href="javascript:void(0);" onclick="confirmDelete('{{ config.filename }}', '{{ url_for('config_delete', filename=config.filename) }}')" style="color: red; margin-left: 10px;">删除</a>
+                 <a href="javascript:void(0);" onclick="confirmDelete('{{ config.filename }}', '{{ url_for('config_delete', filename=config.filename) }}')" style="color: red;">删除</a>
                  {% endif %}
              </td>
             </tr>

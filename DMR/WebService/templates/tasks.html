@@ -18,9 +18,9 @@
                 {% for task in render_tasks %}
                 <tr>
                     <td>{{ task.video }}</td>
-                    <td>{{ task.output }}</td>
-                    <td>{{ task.mode }}</td>
-                    <td>
+                    <td data-label="输出">{{ task.output }}</td>
+                    <td data-label="模式">{{ task.mode }}</td>
+                    <td data-label="状态">
                         {% if task.status == 'waiting' %}
                             <span style="color: #666">等待中...</span>
                         {% else %}
@@ -54,11 +54,11 @@
                 {% for task in failed_renders %}
                 <tr>
                     <td>{{ task.video }}</td>
-                    <td>{{ task.output }}</td>
-                    <td>{{ task.mode }}</td>
-                    <td>
-                        <button onclick="retryRenderTask('{{ task.uuid }}')">重试</button>
-                        <button onclick="deleteRenderTask('{{ task.uuid }}')" style="background-color: #dc3545;">删除</button>
+                    <td data-label="输出">{{ task.output }}</td>
+                    <td data-label="模式">{{ task.mode }}</td>
+                    <td class="cell-actions">
+                        <button class="mini" onclick="retryRenderTask('{{ task.uuid }}')">重试</button>
+                        <button class="mini" onclick="deleteRenderTask('{{ task.uuid }}')" style="background-color: #dc3545; color:#fff;">删除</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -90,8 +90,8 @@
                             <div>{{ f.name }}</div>
                         {% endfor %}
                     </td>
-                    <td>{{ task.account }} ({{ task.engine }})</td>
-                    <td>
+                    <td data-label="上传至">{{ task.account }} ({{ task.engine }})</td>
+                    <td data-label="进度">
                         {% if task.is_sync %}
                             <span style="color: var(--secondary-color)">同步上传中...</span>
                         {% elif task.status == 'waiting' %}
@@ -130,10 +130,10 @@
                             <div>{{ f.name }}</div>
                         {% endfor %}
                     </td>
-                    <td>{{ task.account }} ({{ task.engine }})</td>
-                    <td>
-                        <button onclick="retryTask('{{ task.uuid }}')">重试</button>
-                        <button onclick="deleteTask('{{ task.uuid }}')" style="background-color: #dc3545;">删除</button>
+                    <td data-label="上传至">{{ task.account }} ({{ task.engine }})</td>
+                    <td class="cell-actions">
+                        <button class="mini" onclick="retryTask('{{ task.uuid }}')">重试</button>
+                        <button class="mini" onclick="deleteTask('{{ task.uuid }}')" style="background-color: #dc3545; color:#fff;">删除</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -230,9 +230,9 @@
                         }
                         html += `<tr>
                             <td>${task.video}</td>
-                            <td>${task.output}</td>
-                            <td>${task.mode}</td>
-                            <td>${statusHtml}</td>
+                            <td data-label="输出">${task.output}</td>
+                            <td data-label="模式">${task.mode}</td>
+                            <td data-label="状态">${statusHtml}</td>
                         </tr>`;
                     });
                     html += '</tbody></table>';
@@ -248,11 +248,11 @@
                     data.failed_renders.forEach(task => {
                         html += `<tr>
                             <td>${task.video}</td>
-                            <td>${task.output}</td>
-                            <td>${task.mode}</td>
-                            <td>
-                                <button onclick="retryRenderTask('${task.uuid}')">重试</button>
-                                <button onclick="deleteRenderTask('${task.uuid}')" style="background-color: #dc3545;">删除</button>
+                            <td data-label="输出">${task.output}</td>
+                            <td data-label="模式">${task.mode}</td>
+                            <td class="cell-actions">
+                                <button class="mini" onclick="retryRenderTask('${task.uuid}')">重试</button>
+                                <button class="mini" onclick="deleteRenderTask('${task.uuid}')" style="background-color: #dc3545; color:#fff;">删除</button>
                             </td>
                         </tr>`;
                     });
@@ -281,8 +281,8 @@
                         }
                         html += `<tr>
                             <td>${filesHtml}</td>
-                            <td>${task.account} (${task.engine})</td>
-                            <td>${infoHtml}</td>
+                            <td data-label="上传至">${task.account} (${task.engine})</td>
+                            <td data-label="进度">${infoHtml}</td>
                         </tr>`;
                     });
                     html += '</tbody></table>';
@@ -302,10 +302,10 @@
                         });
                         html += `<tr>
                             <td>${filesHtml}</td>
-                            <td>${task.account} (${task.engine})</td>
-                            <td>
-                                <button onclick="retryTask('${task.uuid}')">重试</button>
-                                <button onclick="deleteTask('${task.uuid}')" style="background-color: #dc3545;">删除</button>
+                            <td data-label="上传至">${task.account} (${task.engine})</td>
+                            <td class="cell-actions">
+                                <button class="mini" onclick="retryTask('${task.uuid}')">重试</button>
+                                <button class="mini" onclick="deleteTask('${task.uuid}')" style="background-color: #dc3545; color:#fff;">删除</button>
                             </td>
                         </tr>`;
                     });

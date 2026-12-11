@@ -418,5 +418,125 @@ class TestTaskMeta(WebApiTestBase):
         self.assertIn('error', meta)
 
 
+class TestMobileLayoutWiring(WebApiTestBase):
+    """小屏「表格 → 卡片」的接线检查。
+
+    2026-12-11 手机截图暴露的三个显示问题的根因，不在 CSS 本身，而在
+    「CSS 写好了、模板没接线」：
+
+        * 概况页状态徽章折行 —— ``.status-badge`` 没有 ``white-space: nowrap``
+        * 任务管理页一大块空行 + 后三列被推远 + 必须横向滑 ——
+          操作列的**内联** ``white-space:nowrap`` 撑宽表格，且没有
+          ``data-label`` 让卡片模式生成「标签：值」
+        * 配置管理页「编辑 / 删除」错位 —— 操作列没有 ``cell-actions``
+
+    这些断言就是防止下次改模板时又把它退回去：没有 ``data-label``
+    的 ``<td>`` 在卡片模式下只会裸显示值，看不出是哪一列。
+    """
+
+    # 概况页的表格在「没有录制任务」时根本不渲染，所以静态模板要单独查文件；
+    # 渲染结果只能证明「有标签出现过」，不能证明模板本身写了。
+    @staticmethod
+    def _template_src(name):
+        d = os.path.dirname(os.path.abspath(webapi_mod.__file__))
+        with open(os.path.join(d, 'templates', name), encoding='utf-8') as f:
+            return f.read()
+
+    def assert_page_wired(self, path, min_labels):
+        r = self.client.get(path)
+        self.assertEqual(r.status_code, 200, path)
+        html = r.get_data(as_text=True)
+        self.assertGreaterEqual(
+            html.count('data-label='), min_labels,
+            f'{path} 的 data-label 数量不足，卡片模式会只显示值不显示列名')
+        self.assertNotIn(
+            'white-space:nowrap', html,
+            f'{path} 里仍有内联 white-space:nowrap —— 内联样式优先级高于'
+            f'媒体查询，会把整张表撑宽、逼手机上横向滚动')
+        return html
+
+    def test_index_static_template_has_data_labels(self):
+        src = self._template_src('index.html')
+        for label in ('平台', '直播间', '状态', '时长'):
+            self.assertIn(f'data-label="{label}"', src,
+                          f'index.html 的「{label}」列缺少 data-label')
+        # 任务名当卡片标题，不该加标签
+        self.assertNotIn('data-label="任务名"', src)
+
+    def test_index_inline_js_keeps_data_labels(self):
+        """概况页表格是被 JS 每秒重建的 —— 模板字符串漏了 data-label 的话，
+        首屏正常、一秒后全部退回无标签状态（曾经就是这样漏的）。
+
+        所以模板文件里每个标签至少要出现两次：静态 <td> 一次、
+        refreshTasks() 的模板字符串一次。
+        """
+        src = self._template_src('index.html')
+        for label in ('平台', '直播间', '状态', '时长'):
+            needle = 'data-label="%s"' % label
+            self.assertEqual(
+                src.count(needle), 2,
+                'index.html 的「%s」在静态模板和 refreshTasks() 里'
+                '各需一次 data-label，实际 %d 次' % (label, src.count(needle)))
+
+    def test_tasks_page_js_keeps_data_labels(self):
+        """任务页的四张表同样每秒重建，模板字符串也要接线。
+
+        「输出 / 模式」出现在「渲染队列」和「渲染失败」两张表里，
+        「上传至」出现在「上传队列」和「上传失败」两张表里，
+        每处都有静态 + JS 两份，所以各 4 次；「进度」只在上传队列，2 次。
+        """
+        src = self._template_src('tasks.html')
+        for label, expected in (('输出', 4), ('模式', 4),
+                                ('上传至', 4), ('进度', 2)):
+            needle = 'data-label="%s"' % label
+            self.assertEqual(
+                src.count(needle), expected,
+                'tasks.html 的「%s」应有 %d 处 data-label（静态+JS），实际 %d 处'
+                % (label, expected, src.count(needle)))
+        self.assertEqual(src.count('class="cell-actions"'), 4,
+                         'tasks.html 的失败渲染/失败上传两处操作列（静态+JS）'
+                         '都要 cell-actions')
+
+    def test_tasks_manage_has_data_labels_and_actions(self):
+        self.write_task('DMR-主播甲.yml')
+        html = self.assert_page_wired('/tasks/manage', 2)
+        self.assertIn('cell-actions', html,
+                      '操作列必须带 cell-actions，否则手机上按钮各占一行')
+
+    def test_config_list_has_data_labels_and_actions(self):
+        self.write_task('DMR-主播甲.yml')
+        html = self.assert_page_wired('/config', 1)
+        self.assertIn('cell-actions', html)
+
+    def test_disabled_task_row_also_wired(self):
+        """停用任务行同样要接线 —— 它和启用行走同一段模板。"""
+        self.write_task('DMR-主播乙.yml', disabled=True)
+        html = self.client.get('/tasks/manage').get_data(as_text=True)
+        self.assertIn('已停用', html)
+        self.assertGreaterEqual(html.count('data-label='), 2)
+        self.assertIn('cell-actions', html)
+
+    def test_stylesheet_has_card_rules(self):
+        css = self.client.get('/static/style.css').get_data(as_text=True)
+        for needle, why in (
+            ('content: attr(data-label)', '卡片模式的「标签：」前缀'),
+            ('.card table td.cell-actions', '操作列改用 flex 靠右'),
+            ('.table-scroll { overflow: visible; }', '卡片模式不需要横向滚动'),
+            ('white-space: normal', '解除操作列 nowrap'),
+        ):
+            self.assertIn(needle, css, f'style.css 缺少：{why}')
+
+    def test_status_badge_does_not_wrap(self):
+        """徽章折成两行 = 手机上那个「显示很怪」的黑方块。"""
+        css = self.client.get('/static/style.css').get_data(as_text=True)
+        # 取 .status-badge { ... } 这一段
+        start = css.index('.status-badge {')
+        block = css[start:css.index('}', start)]
+        self.assertIn('white-space: nowrap', block,
+                      '状态徽章必须禁止折行')
+        self.assertIn('display: inline-block', block,
+                      '状态徽章必须是 inline-block，否则在 flex 单元格里会被拉伸')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -54,7 +54,7 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 761 个测试
+python -m unittest discover -s unit_tests -t .   :: 769 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
@@ -65,9 +65,9 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 > 首次跑 `Setup.bat` 才生成）。2026-12-11 就栽了这两条，本地全绿、克隆一跑就挂。
 > 自查方法：临时把 `configs/global.yml` 移走再跑全量。
 
-## 当前状态（2026-12-11 20:40 快照，细节看 HANDOVER.md 第 2 节）
+## 当前状态（2026-12-11 23:20 快照，细节看 HANDOVER.md 第 2 节）
 
-- DMR + 守护进程运行中（12-11 **20:22 重启**过，PID 20548/17612，守护 8560）
+- DMR + 守护进程运行中（12-11 **23:12 重启**过，瘦身后的新 PID 见 `tools/check_dmr_alive.py`）
 - 任务配置 49 个启用 + 110 个停用（`configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
@@ -75,6 +75,35 @@ python tools\doctor.py                            :: 体检（--export 出诊断
   —— 顺序=启动顺序，cleaner 必须在前（纯消费者），downloader 在 render 前、uploader 在 render 后
 - **WebUI 已启用**：`0.0.0.0:5000`，强口令（见 `configs/global.yml`，不入库）。
   手机经 Tailscale 访问 `http://<本机 Tailscale IP>:5000`
+
+### 2026-12-11 晚：手机端三个页面显示异常
+
+用户从手机截图报了三处：概况页状态徽章怪、任务管理页有大空行 + 后三列离得远 +
+要右滑、配置文件页「编辑/删除」排版怪。
+
+**根因不是某一行 CSS，是「CSS 写好了、模板没接线」** —— 上一轮加的卡片化规则
+依赖 `<td data-label="…">` 和 `td.cell-actions`，四个模板一处都没加。
+
+修的四件事，都是以后改 WebUI 必须守住的：
+
+1. **`data-label` 要给两处**：静态模板 **和** JS 重建表格用的模板字符串。
+   只改静态的话，概况页/任务页首屏正常、一秒后全部退回无标签状态。
+   `TestMobileLayoutWiring` 里有断言卡住这个（每个标签要求出现 2 次）。
+2. **内联 `white-space:nowrap` 会压过媒体查询** —— 操作列那处内联样式
+   就是"必须右滑"的直接原因。间距一律走样式表（`td.cell-actions`），
+   模板里不写内联样式。
+3. **`tr` 变 block 后要补 `box-sizing: border-box`** —— 否则 padding + border
+   加在 100% 之外，卡片比容器宽 20 多 px，还是会有一点点横向滚动。
+4. **`data-label` 用 grid 不用 flex + space-between** —— 后者把值顶到卡片最右边缘，
+   四个字横跨 400px 就是"离得很远"。`4.5em + 1fr` 固定标签列，
+   且子元素要 `grid-column: 2`（一格多个元素时后面的会掉进标签列）。
+
+顺手还改了：状态徽章 `nowrap` + `inline-block`；`.status-stopped` 从纯黑
+改成 `#2f2f2f` 底（纯黑压在 `#232323` 卡片上几乎看不见）；
+未开播时「时长」列给 `—` 而不是重复写「未开播」；
+`.table-scroll` 补 `overflow-x: auto`（720~900px 中等宽度表格会撑破页面）；
+Flask 开 `TEMPLATES_AUTO_RELOAD` + `SEND_FILE_MAX_AGE_DEFAULT = 0`
+（否则改完样式刷新还是旧的，白绕一圈）。
 
 ### 2026-12-11 这一轮做了什么
 

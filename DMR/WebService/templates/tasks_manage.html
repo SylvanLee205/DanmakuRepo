@@ -41,20 +41,20 @@
                     </div>
                     {% endif %}
                 </td>
-                <td>
+                <td data-label="房间号">
                     {% if r.rid %}<code>{{ r.rid }}</code>
                     {% elif r.url %}<span style="font-size:0.8em; color:#888;">
                         {{ r.url[:40] }}</span>
                     {% else %}<span style="color:#666;">—</span>{% endif %}
                 </td>
-                <td>
+                <td data-label="状态">
                     {% if r.disabled %}
                     <span class="status-badge status-stopped">已停用</span>
                     {% else %}
                     <span class="status-badge status-running">启用中</span>
                     {% endif %}
                 </td>
-                <td style="white-space:nowrap;">
+                <td class="cell-actions">
                     {# 用 button 而不是 <a href="javascript:...">：
                        iOS Safari 对锚点上的 javascript: 有拦截倾向，
                        而且 button 天然有键盘可达性和点击区域。 #}
@@ -65,11 +65,10 @@
                     <button type="button" class="mini"
                             onclick="post('{{ url_for('task_disable', filename=r.filename) }}', '停用 {{ r.taskname|e }}？\n\n配置文件会移到 configs/temp/，不会删除，随时可恢复。')">停用</button>
                     {% endif %}
-                    <a href="{{ url_for('config_edit', filename=r.filename) }}"
-                       style="margin-left:10px;">编辑</a>
+                    <a href="{{ url_for('config_edit', filename=r.filename) }}">编辑</a>
                     <a href="javascript:void(0);"
                        onclick="removeTask('{{ r.taskname|e }}', '{{ url_for('task_remove', filename=r.filename) }}')"
-                       style="color:#ff6b6b; margin-left:10px;">删除</a>
+                       style="color:#ff6b6b;">删除</a>
                 </td>
             </tr>
             {% else %}

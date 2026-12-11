@@ -44,8 +44,8 @@ https://v.douyin.com/xxxxxx/">{{ raw }}</textarea>
                 <td>
                     {{ p.name or '（未取到，将用房间号做文件名）' }}
                 </td>
-                <td><code>{{ p.rid }}</code></td>
-                <td>
+                <td data-label="房间号"><code>{{ p.rid }}</code></td>
+                <td data-label="状态">
                     {# 顺序要紧：written（真写入了）必须排在 exists 之前判断，
                        否则同一次请求里既「已存在」又「已写入」时显示会错乱。
                        实际上两者互斥 —— 查重命中就 continue 了。 #}

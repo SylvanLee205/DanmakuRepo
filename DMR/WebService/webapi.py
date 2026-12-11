@@ -201,6 +201,16 @@ class WebApi:
         app.secret_key = self.secret_key
         app.logger = self.logger
 
+        # ── 静态/模板热更新 ────────────────────────────────────────────
+        # 这个 WebUI 改样式改模板的频率不低（就是手机上边看边调），
+        # debug=False 下 Flask 默认缓存已编译模板，改完必须重启才生效，
+        # 排查界面问题时会白白多绕一圈。模板文件很小，每请求读一次无所谓。
+        app.config['TEMPLATES_AUTO_RELOAD'] = True
+        app.jinja_env.auto_reload = True
+        # 静态文件同理：不设 max-age，让浏览器每次带 ETag 回源。
+        # 否则手机上改完 CSS 刷新还是旧样式，会误以为改错了。
+        app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
+
         # ── Cookie 安全属性 ────────────────────────────────────────────
         # SameSite=Lax：所有写操作（停用/删除/加主播）都是 POST，
         # Lax 下浏览器不会把 Cookie 带进跨站 POST，等于挡住了 CSRF。
@@ -779,8 +789,10 @@ class WebApi:
                 for taskname, task in downloader.download_tasks.items():
                     # Basic info
                     status = 1 if not getattr(task, 'stoped', True) else 0
-                    duration = "未开播"
-                    
+                    # 未开播时「时长」列给一个破折号，而不是再写一遍「未开播」——
+                    # 状态列已经有徽章写着「未开播」，两列同一句话读起来像 bug。
+                    duration = '—'
+
                     if status == 1:
                         if hasattr(task, 'segment_start_time'):
                              delta = datetime.now() - task.segment_start_time
