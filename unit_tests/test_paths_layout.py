@@ -18,15 +18,20 @@ if ROOT not in sys.path:
 
 from DMR.paths import (  # noqa: E402
     DANMAKU_SUBDIR, DM_MARK, SOURCE_SUBDIR,
+    ROOT as PROJ_ROOT,
     danmaku_dir_for, danmaku_root, is_danmaku_path,
     recordings_root, source_root, streamer_of,
 )
 
 
 class TestLayout(unittest.TestCase):
-    #: 注意 os.path.join('F:', 'x') 在 Windows 上是 'F:x'（盘符相对路径），
-    #: 所以这里统一用带分隔符的盘符根。
-    BASE = os.path.join('F:\\', 'DanmakuRepo')
+    #: ★ 2026-12-11 修：这里原来硬编码 ``F:\DanmakuRepo``。
+    #:   ``danmaku_dir_for`` 遇到"老布局"（``直播回放/<主播>/``）时，
+    #:   因为认不出 ``原视频`` 这一层，会回退到 ``recordings_root()`` ——
+    #:   那是**当前项目根**下的 ``直播回放``。所以硬编码生产机路径的断言
+    #:   在别的机器/克隆目录上必然失败（实测从 GitHub 克隆跑测试就挂这一条）。
+    #:   用 ``PROJ_ROOT`` 既保持了"盘符绝对路径"这个被测前提，又不绑定机器。
+    BASE = PROJ_ROOT
 
     def test_new_layout_source_to_danmaku(self):
         src = os.path.join(self.BASE, '直播回放', SOURCE_SUBDIR,

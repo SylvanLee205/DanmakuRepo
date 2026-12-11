@@ -20,6 +20,8 @@ from unittest import mock
 
 from unit_tests.support import DMRTestCase
 
+PROJ_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 FIELDS = ['font_name', 'font_size', 'sc_font_size', 'resolution_x', 'resolution_y',
           'displayarea', 'roll_time', 'fix_time', 'opacity', 'bold', 'outline', 'shadow']
 
@@ -54,10 +56,21 @@ class TestXml2AssArgs(DMRTestCase):
         self.assertEqual(args.outline, 1.0)          # outlinesize
 
     def test_config_section_is_present_and_merged(self):
-        """default.yml 里必须真的有这一段，否则用户改配置不生效。"""
+        """default.yml 里必须真的有这一段，否则用户改配置不生效。
+
+        ★ 2026-12-11 修：这里原来 ``Config('configs/global.yml')``。
+        那是**用户配置**，公开仓库里不存在（只有 ``global.example.yml``，
+        由 ``Setup.bat`` 首次运行时才生成）。于是任何人克隆下来跑测试都会
+        在这一条上 FileNotFoundError —— 而它压根不是被测对象的问题。
+
+        本用例要守的是「内置 default.yml 有 dmconvert 段」，
+        直接用 ``DMR/Config/default.yml`` 才测到点子上，也不依赖安装状态。
+        """
         from DMR.Config import Config
 
-        config = Config('configs/global.yml')
+        default_yml = os.path.join(PROJ_ROOT, 'DMR', 'Config', 'default.yml')
+        self.assertTrue(os.path.exists(default_yml), '缺少内置默认配置')
+        config = Config(default_yml)
         section = config.global_config['render_args']['dmrender'].get('dmconvert')
         self.assertIsInstance(section, dict, 'default.yml 缺少 render_args.dmrender.dmconvert')
         for key in FIELDS:
