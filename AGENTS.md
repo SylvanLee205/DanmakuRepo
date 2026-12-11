@@ -54,7 +54,7 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 769 个测试
+python -m unittest discover -s unit_tests -t .   :: 783 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
@@ -65,9 +65,9 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 > 首次跑 `Setup.bat` 才生成）。2026-12-11 就栽了这两条，本地全绿、克隆一跑就挂。
 > 自查方法：临时把 `configs/global.yml` 移走再跑全量。
 
-## 当前状态（2026-12-11 23:20 快照，细节看 HANDOVER.md 第 2 节）
+## 当前状态（2026-12-12 00:25 快照，细节看 HANDOVER.md 第 2 节）
 
-- DMR + 守护进程运行中（12-11 **23:12 重启**过，瘦身后的新 PID 见 `tools/check_dmr_alive.py`）
+- DMR + 守护进程运行中（12-12 **00:20 重启**过，瘦身后的新 PID 见 `tools/check_dmr_alive.py`）
 - 任务配置 49 个启用 + 110 个停用（`configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
@@ -75,6 +75,37 @@ python tools\doctor.py                            :: 体检（--export 出诊断
   —— 顺序=启动顺序，cleaner 必须在前（纯消费者），downloader 在 render 前、uploader 在 render 后
 - **WebUI 已启用**：`0.0.0.0:5000`，强口令（见 `configs/global.yml`，不入库）。
   手机经 Tailscale 访问 `http://<本机 Tailscale IP>:5000`
+- 会话密钥持久化在 `.temp/webui_secret.key`（已 ignore）；重启不再掉登录
+
+### 2026-12-12 凌晨：概况页排序 + 管理页行式网格 + 登录自动填充
+
+用户第二轮截图提了四件事：概况页看不到谁在播、每张卡片太占空间、
+登录页不弹钥匙串、管理页「编辑·删除」独占一行左边空一大片。
+
+**这一轮最值得记住的五条：**
+
+1. **排序要放后端**。`/api/tasks` 是共用接口，只在前端排只能救概况页；
+   而且必须有**稳定的二级键**（这里是名字），否则每秒全量重建 DOM 时
+   卡片会在两次轮询之间换位置，看起来像在闪。
+2. **`<table>` 在窄屏没有活路**。要么整张压窄（列被挤成竖条）、
+   要么横向滚动（必须右滑）。要卡片布局就用 `div` + CSS grid，
+   一套模板桌面 4 列 / 手机 2 列，不用 JS 也不用重复标记。
+3. **默认值要按真实分布定**。49 启用 + 110 停用，全列出来页面高 15230px。
+   「隐藏已停用」默认勾上 → 4907px。同理概况页未开播默认收起。
+4. **模板产出 + JS 读取的字段是契约**（这里是 `data-disabled`）。
+   两边少写一处，功能静默失效且不报错 —— 必须有断言卡住。
+5. **iOS Safari 的钥匙串自动填充只在 HTTPS 生效**，明文 HTTP 被系统
+   主动屏蔽，任何前端写法都绕不过去。`tailscale cert` 返回
+   `your Tailscale account does not support getting TLS certs` 是因为
+   tailnet 没在管理控制台启用 HTTPS 证书（`CertDomains: None`，CLI 改不了）。
+   退路是「持久化会话密钥 + 30 天 Cookie」，正常只需输一次口令。
+   体检/配置工具：`python tools/webui_https.py`（`--serve` 才会真执行）。
+
+**顺手改的**：`DMR.utils` 是星号重导出的集中地，但它只导 `utils/` 下的
+子模块，**不含 `DMR.paths`** —— `TEMP` 从来没进过 utils。
+`from DMR.utils import *` 拿不到它，必须显式 `from DMR.paths import TEMP`，
+否则 `.temp/` 那套持久化直接 `NameError`（这个坑本轮真踩了一次，
+靠 `python -c "from DMR.utils import *; 'TEMP' in dir()"` 才验出来）。
 
 ### 2026-12-11 晚：手机端三个页面显示异常
 

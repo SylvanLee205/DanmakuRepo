@@ -188,6 +188,229 @@ td.cell-actions a { text-decoration: none; }
     margin-bottom: 20px;
 }
 
+/* 给屏幕阅读器/表单识别用的隐藏 label。
+   登录框必须同时有 <label for> + name + autocomplete 三样，
+   Safari/Chrome 才认定为「用户名 + 密码」表单并给出钥匙串建议。
+   视觉上不要 label（原设计是纯 placeholder），所以只留语义。 */
+.sr-only {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* 「保持登录」勾选框：不能被上面 .login-card input{width:100%} 拉满 */
+.login-card input[type="checkbox"] {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent-color);
+}
+.login-card .remember-me {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9em;
+    color: #a8a8a8;
+    margin: -8px 0 18px;
+    cursor: pointer;
+}
+.login-tip {
+    color: #7a7a7a;
+    font-size: 0.78em;
+    line-height: 1.6;
+    margin: 16px 0 0;
+}
+.login-tip code { color: #a8a8a8; }
+
+/* ── 概况页：直播卡片列表（桌面/手机通用） ──────────────────
+   原来是 5 列表格，一行要 5 行文字高；40 多个任务翻两屏才能
+   确认「现在谁在播」。改成两行式卡片：
+     第一行 = 主播名 + 状态徽章
+     第二行 = 时长 · 平台 · 直播间链接
+   已开播的左边框用主色，未开播用暗色，扫一眼就能分辨。
+   ──────────────────────────────────────────────────────── */
+.live-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.count-pill {
+    font-size: 0.55em;
+    font-weight: normal;
+    letter-spacing: 0.02em;
+    background: #2f2f2f;
+    border: 1px solid #454545;
+    color: #c9c9c9;
+    border-radius: 999px;
+    padding: 3px 10px;
+    vertical-align: middle;
+}
+
+.live-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+}
+/* 收起的未开播项：display:none 而不是 height:0，
+   这样无障碍树里也一起消失，不会出现"看得见标题点不到"的怪状态 */
+.live-list.hide-idle .is-idle { display: none; }
+
+.live-item {
+    background: #232323;
+    border: 1px solid var(--border-color);
+    border-left: 3px solid #3a3a3a;
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+.live-item.is-live { border-left-color: var(--accent-color); }
+
+.live-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.live-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.live-bot {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 2px;
+    font-size: 0.85em;
+    color: #8a8a8a;
+}
+.live-dur {
+    font-variant-numeric: tabular-nums;
+    color: #c9c9c9;
+}
+/* 直播间链接贴到卡片右下角。进网格后卡片只有 ~300px 宽，
+   这点距离不会显得「离得很远」，反而让所有卡片的链接对齐成一条线。 */
+.live-link { margin-left: auto; white-space: nowrap; }
+.empty { color: #888; }
+
+/* 宽屏下卡片排成多列。
+   桌面上一张卡片横跨 970px，而里面只有「名字 + 时长 + 平台 + 链接」
+   四个短字段 —— 右边大半个宽度全是空的（用户原话："右半部分大部分
+   空间没用得上"）。auto-fill 让 1280px 屏自动排成 3 列，49 个任务
+   展开时从 49 行降到十几行，一屏能看到更多。
+   窄屏（手机）保持单列，见下方媒体查询。 */
+@media (min-width: 860px) {
+    .live-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 10px;
+    }
+}
+
+/* 「显示未开播」按钮：整宽但弱化，不当主操作 */
+.toggle-idle {
+    display: block;
+    width: 100%;
+    margin-top: 12px;
+    padding: 10px;
+    background: #2a2a2a;
+    color: #b0b0b0;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-weight: normal;
+    font-size: 0.9em;
+}
+.toggle-idle:hover { background: #333; opacity: 1; }
+
+/* ── 列表页通用：卡头 / 提示 / 搜索框 ──────────────────────── */
+.card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.card-head h2 { margin: 0; }
+.hint { color: #888; font-size: 0.9em; }
+.filter-box { margin-bottom: 0; }
+/* 搜索框 + 「隐藏已停用」开关：桌面同一行，手机上各占一行。 */
+.toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px 16px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+.toolbar .filter-box { flex: 1 1 180px; margin: 0; }
+.check-inline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9em;
+    color: #a8a8a8;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.check-inline input[type="checkbox"] {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent-color);
+}
+
+/* ── 任务管理 / 配置管理：行式网格 ──────────────────────────
+   不用 <table> 的原因：表格在窄屏只能整张压窄或横向滚动，
+   改不成卡片；div + grid 一套模板就能桌面 4 列、手机 2 列切换。
+   桌面：名字 | 房间号 | 状态 | 操作（右对齐单行）
+   手机：左侧竖排「名字 / 房间号」，右侧竖排「状态 / 操作」
+        —— 两行高的卡片，操作贴着右边，不再单独占一行、
+        左边空一大半。
+   ──────────────────────────────────────────────────────── */
+.rows {
+    display: flex;
+    flex-direction: column;
+    margin-top: 12px;
+}
+.row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 9em 6.5em auto;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+.row:last-child { border-bottom: none; }
+.row-head {
+    font-size: 0.85em;
+    color: var(--secondary-color);
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+.row-empty { display: block; color: #888; }
+/* 三列版（配置文件管理）：任务名 | 文件名 | 操作 */
+.row-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) auto; }
+.c-file { font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
+.c-name { min-width: 0; overflow-wrap: anywhere; }
+.c-warn { display: block; font-size: 0.78em; color: #ff6b6b; margin-top: 3px; }
+.c-warn br + * { color: #c96; }
+.c-rid { font-size: 0.9em; min-width: 0; overflow-wrap: anywhere; }
+.c-urlnote { font-size: 0.8em; color: #888; }
+.c-none { color: #666; }
+.c-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 14px;
+    white-space: nowrap;
+}
+.c-actions a { text-decoration: none; }
+.c-actions .danger { color: #ff6b6b; }
+
 /* ── 移动端适配 ────────────────────────────────────────────
    这个 WebUI 的主要使用场景是「手机在外面加主播」，所以
    小屏可读性优先于桌面布局：导航换行、表格变卡片、
@@ -327,4 +550,57 @@ td.cell-actions a { text-decoration: none; }
        一张卡片能拉出三屏高。只在表单里（form > button）才全宽。 */
     form > button { width: 100%; padding: 12px; }
     button.mini, td.cell-actions button { width: auto; padding: 5px 14px; }
+
+    /* ── 行式网格：手机改成「左信息 / 右操作」两列 ──────────────
+       桌面是 4 列（名字 房间号 状态 操作）。手机上 375px 装不下，
+       而且「操作」独占一行会让卡片左侧空一大半（用户原话：
+       "编辑所在那一行，左半部分很大一部分空位"）。
+       改成两列：左边竖排「名字 + 房间号」，右边竖排「状态 + 操作」，
+       整张卡片两行高，操作贴着右边，左右都没有浪费。
+       ──────────────────────────────────────────────────── */
+    .row.row-head { display: none; }          /* 表头在卡片布局下没有意义 */
+
+    .row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 4px 10px;
+        padding: 10px 12px;
+        background: #232323;
+        border: 1px solid var(--border-color);
+        border-left: 3px solid var(--accent-color);
+        border-radius: 8px;
+        margin-bottom: 8px;
+        border-bottom: 1px solid var(--border-color);
+    }
+    .row:last-child { margin-bottom: 0; }
+
+    /* 左列：名字在上、房间号在下 */
+    .row .c-name { grid-column: 1; grid-row: 1; font-weight: 600; }
+    .row .c-rid,
+    .row .c-file { grid-column: 1; grid-row: 2; font-size: 0.85em; color: #8a8a8a; }
+    /* 右列：状态在上、操作在下，统一靠右 */
+    .row .c-status {
+        grid-column: 2; grid-row: 1;
+        display: flex; justify-content: flex-end;
+    }
+    .row .c-actions {
+        grid-column: 2; grid-row: 2;
+        gap: 4px 14px;
+        flex-wrap: wrap;
+    }
+
+    /* 三列版（配置文件管理）在手机上同样是两列：
+       左边「任务名 + 文件名」，右边只有操作（没有状态） */
+    .row.row-3 .c-file { grid-column: 1; grid-row: 2; }
+    .row.row-3 .c-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+
+    /* 空列表提示不套卡片样式 */
+    .row.row-empty {
+        display: block;
+        background: none;
+        border: none;
+        border-radius: 0;
+        color: #888;
+        padding-left: 0;
+    }
 }

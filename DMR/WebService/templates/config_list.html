@@ -1,41 +1,39 @@
 {% extends "base.html" %}
 
+{# 配置文件管理：与「任务管理」用同一套行式网格。
+   之前「编辑 / 删除」独占一整行、左侧空一大半，是同一个毛病。 #}
+
 {% block content %}
 <div class="card">
-    <div style="display: flex; justify-content: space-between; align-items: center;
-                flex-wrap: wrap; gap: 10px;">
-        <h2 style="margin:0;">配置文件管理</h2>
+    <div class="card-head">
+        <h2>配置文件管理</h2>
         <a href="{{ url_for('config_create') }}"><button class="btn-secondary">新增配置</button></a>
     </div>
-    <p style="color:#888; font-size:0.9em;">
+    <p class="hint">
         这里只管理已启用的配置（<code>configs/</code>）。
         要停用/恢复任务请用<a href="{{ url_for('tasks_manage') }}">任务管理</a>。
     </p>
 
-    <div class="table-scroll">
-    <table>
-        <thead>
-            <tr>
-                <th>任务名</th>
-                <th>文件名</th>
-                <th>操作</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for config in configs %}
-            <tr>
-                <td>{{ config.taskname }}</td>
-                <td data-label="文件名"><code style="font-size:0.82em;">{{ config.filename }}</code></td>
-                <td class="cell-actions">
+    <div class="rows">
+        <div class="row row-head row-3">
+            <span>任务名</span>
+            <span>文件名</span>
+            <span>操作</span>
+        </div>
+
+        {% for config in configs %}
+        <div class="row row-3">
+            <span class="c-name">{{ config.taskname }}</span>
+            <span class="c-file"><code>{{ config.filename }}</code></span>
+            <span class="c-actions">
                 <a href="{{ url_for('config_edit', filename=config.filename) }}">编辑</a>
-                 {% if not config.filename.startswith('example-') %}
-                 <a href="javascript:void(0);" onclick="confirmDelete('{{ config.filename }}', '{{ url_for('config_delete', filename=config.filename) }}')" style="color: red;">删除</a>
-                 {% endif %}
-             </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+                {% if not config.filename.startswith('example-') %}
+                <a href="javascript:void(0);" class="danger"
+                   onclick="confirmDelete('{{ config.filename }}', '{{ url_for('config_delete', filename=config.filename) }}')">删除</a>
+                {% endif %}
+            </span>
+        </div>
+        {% endfor %}
     </div>
 </div>
 

@@ -1,87 +1,99 @@
 {% extends "base.html" %}
 
+{# 任务管理：一行一张卡片，两行内容 + 右侧操作。
+   之前的写法是「操作」独占一行且靠右，左边空一大半 —— 手机上既浪费
+   纵向空间，又让人以为还有内容没显示出来。现在操作贴在同一张卡片的
+   右侧，信息密度更高。
+
+   为什么用 div + grid 而不是 <table>：
+   表格在窄屏只能整张压窄或横向滚动，改不成卡片；div 一套 grid 模板
+   就能桌面四列、手机两列切换，不用 JS 也不用重复标记。 #}
+
 {% block content %}
 <div class="card">
-    <div style="display:flex; justify-content:space-between; align-items:center;
-                flex-wrap:wrap; gap:10px;">
-        <h2 style="margin:0;">任务管理</h2>
+    <div class="card-head">
+        <h2>任务管理</h2>
         <a href="{{ url_for('add_room') }}"><button>加主播</button></a>
     </div>
-    <p style="color:#888; font-size:0.9em;">
+    <p class="hint">
         启用 {{ active }} 个 · 已停用 {{ disabled }} 个。
         「停用」是把配置文件移到 <code>configs/temp/</code>，文件还在，随时可恢复；
         「删除」只删配置文件，已录好的视频和弹幕版都不受影响。
     </p>
 
-    {# 搜索框：任务多到几十个时，手机上翻列表很难找。纯前端过滤，不发请求。 #}
+    {# 搜索 + 隐藏已停用：任务多到几十个时，手机上翻列表很难找。
+       纯前端过滤，不发请求。已停用的那 100 多个默认藏起来 ——
+       它们只是「随时可恢复的备份」，平时不需要看见，
+       全列出来会让真正在跑的任务被埋掉一千多屏。 #}
     {% if rows|length > 8 %}
-    <input type="search" id="task-filter" placeholder="搜索主播名 / 房间号…"
-           style="margin-bottom:12px;" autocomplete="off">
+    <div class="toolbar">
+        <input type="search" id="task-filter" placeholder="搜索主播名 / 房间号…"
+               class="filter-box" autocomplete="off">
+        {% if disabled %}
+        <label class="check-inline">
+            <input type="checkbox" id="hide-disabled" checked>
+            <span>隐藏已停用（{{ disabled }}）</span>
+        </label>
+        {% endif %}
+    </div>
     {% endif %}
 
-    <div class="table-scroll">
-    <table>
-        <thead>
-            <tr>
-                <th>主播 / 任务</th>
-                <th>房间号</th>
-                <th>状态</th>
-                <th>操作</th>
-            </tr>
-        </thead>
-        <tbody>
-            {% for r in rows %}
-            <tr data-search="{{ (r.taskname ~ ' ' ~ r.rid)|lower }}">
-                <td>
-                    {{ r.taskname }}
-                    {% if r.broken %}
-                    <div style="font-size:0.78em; color:#ff6b6b; margin-top:3px;">
-                        配置解析失败，需手工修 YAML
-                        {% if r.error %}<br><span style="color:#c96;">{{ r.error }}</span>{% endif %}
-                    </div>
-                    {% endif %}
-                </td>
-                <td data-label="房间号">
-                    {% if r.rid %}<code>{{ r.rid }}</code>
-                    {% elif r.url %}<span style="font-size:0.8em; color:#888;">
-                        {{ r.url[:40] }}</span>
-                    {% else %}<span style="color:#666;">—</span>{% endif %}
-                </td>
-                <td data-label="状态">
-                    {% if r.disabled %}
-                    <span class="status-badge status-stopped">已停用</span>
-                    {% else %}
-                    <span class="status-badge status-running">启用中</span>
-                    {% endif %}
-                </td>
-                <td class="cell-actions">
-                    {# 用 button 而不是 <a href="javascript:...">：
-                       iOS Safari 对锚点上的 javascript: 有拦截倾向，
-                       而且 button 天然有键盘可达性和点击区域。 #}
-                    {% if r.disabled %}
-                    <button type="button" class="mini"
-                            onclick="post('{{ url_for('task_enable', filename=r.filename) }}', '启用 {{ r.taskname|e }}？')">启用</button>
-                    {% else %}
-                    <button type="button" class="mini"
-                            onclick="post('{{ url_for('task_disable', filename=r.filename) }}', '停用 {{ r.taskname|e }}？\n\n配置文件会移到 configs/temp/，不会删除，随时可恢复。')">停用</button>
-                    {% endif %}
-                    <a href="{{ url_for('config_edit', filename=r.filename) }}">编辑</a>
-                    <a href="javascript:void(0);"
-                       onclick="removeTask('{{ r.taskname|e }}', '{{ url_for('task_remove', filename=r.filename) }}')"
-                       style="color:#ff6b6b;">删除</a>
-                </td>
-            </tr>
-            {% else %}
-            <tr>
-                <td colspan="4" style="color:#888;">
-                    还没有任何任务。先去 <a href="{{ url_for('add_room') }}">加主播</a>。
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
+    <div class="rows" id="task-rows">
+        <div class="row row-head">
+            <span>主播 / 任务</span>
+            <span>房间号</span>
+            <span>状态</span>
+            <span>操作</span>
+        </div>
+
+        {% for r in rows %}
+        <div class="row" data-search="{{ (r.taskname ~ ' ' ~ r.rid)|lower }}"
+             data-disabled="{{ 1 if r.disabled else 0 }}">
+            <span class="c-name">
+                {{ r.taskname }}
+                {% if r.broken %}
+                <span class="c-warn">
+                    配置解析失败，需手工修 YAML
+                    {% if r.error %}<br>{{ r.error }}{% endif %}
+                </span>
+                {% endif %}
+            </span>
+            <span class="c-rid">
+                {% if r.rid %}<code>{{ r.rid }}</code>
+                {% elif r.url %}<span class="c-urlnote">{{ r.url[:40] }}</span>
+                {% else %}<span class="c-none">—</span>{% endif %}
+            </span>
+            <span class="c-status">
+                {% if r.disabled %}
+                <span class="status-badge status-stopped">已停用</span>
+                {% else %}
+                <span class="status-badge status-running">启用中</span>
+                {% endif %}
+            </span>
+            <span class="c-actions">
+                {# 用 button 而不是 <a href="javascript:...">：
+                   iOS Safari 对锚点上的 javascript: 有拦截倾向，
+                   而且 button 天然有键盘可达性和点击区域。 #}
+                {% if r.disabled %}
+                <button type="button" class="mini"
+                        onclick="post('{{ url_for('task_enable', filename=r.filename) }}', '启用 {{ r.taskname|e }}？')">启用</button>
+                {% else %}
+                <button type="button" class="mini"
+                        onclick="post('{{ url_for('task_disable', filename=r.filename) }}', '停用 {{ r.taskname|e }}？\n\n配置文件会移到 configs/temp/，不会删除，随时可恢复。')">停用</button>
+                {% endif %}
+                <a href="{{ url_for('config_edit', filename=r.filename) }}">编辑</a>
+                <a href="javascript:void(0);" class="danger"
+                   onclick="removeTask('{{ r.taskname|e }}', '{{ url_for('task_remove', filename=r.filename) }}')">删除</a>
+            </span>
+        </div>
+        {% else %}
+        <div class="row row-empty">
+            还没有任何任务。先去 <a href="{{ url_for('add_room') }}">加主播</a>。
+        </div>
+        {% endfor %}
     </div>
-    <p id="no-match" style="display:none; color:#888;">没有匹配的任务。</p>
+
+    <p id="no-match" class="hint" style="display:none;">没有匹配的任务。</p>
 </div>
 
 <script>
@@ -117,19 +129,27 @@ function removeTask(name, url) {
 
 (function () {
     var box = document.getElementById('task-filter');
-    if (!box) return;
-    var rows = document.querySelectorAll('tbody tr[data-search]');
+    var hide = document.getElementById('hide-disabled');
     var none = document.getElementById('no-match');
-    box.addEventListener('input', function () {
-        var q = this.value.trim().toLowerCase();
+    var rows = document.querySelectorAll('.row[data-search]');
+    if (!box && !hide) return;
+
+    function apply() {
+        var q = box ? box.value.trim().toLowerCase() : '';
+        var skipDisabled = hide ? hide.checked : false;
         var shown = 0;
-        rows.forEach(function (tr) {
-            var hit = !q || tr.dataset.search.indexOf(q) !== -1;
-            tr.style.display = hit ? '' : 'none';
+        rows.forEach(function (el) {
+            var hit = (!q || el.dataset.search.indexOf(q) !== -1) &&
+                      !(skipDisabled && el.dataset.disabled === '1');
+            el.style.display = hit ? '' : 'none';
             if (hit) shown++;
         });
         if (none) none.style.display = shown ? 'none' : '';
-    });
+    }
+
+    if (box) box.addEventListener('input', apply);
+    if (hide) hide.addEventListener('change', apply);
+    apply();
 })();
 </script>
 {% endblock %}

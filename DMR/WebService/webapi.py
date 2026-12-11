@@ -9,9 +9,13 @@ import yaml
 import glob
 from flask import Flask, request, render_template, redirect, url_for, flash, session
 from functools import wraps
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from DMR.utils import *
+# DMR.utils 是「星号重导出」的集中地，但它只导 utils/ 下的子模块，
+# 不含 DMR/paths.py —— paths 里的 ROOT/CONFIGS/TEMP 从来没有进过 utils。
+# 这里必须显式导入，否则 .temp/ 下持久化会话密钥会直接 NameError。
+from DMR.paths import TEMP
 
 
 # ──────────────────────────────────────────────────────────────
@@ -100,6 +104,21 @@ def _taskname_of(filename: str) -> str:
     return stem
 
 
+def sort_recording_tasks(tasks):
+    """正在录的排前面，同组内按主播名（中文按拼音序）排。
+
+    为什么排序要放在后端（而不是只在前端 sort）：
+    ``/api/tasks`` 是共用接口，将来别的客户端（脚本、别的页面）也吃这份数据。
+    前端排序只能救「概况」页，接口本身的顺序仍然是乱的。
+
+    二级键取名字是**必须**的：状态相同的任务之间如果顺序不稳定，
+    概况页每秒重排一次就会看到卡片来回跳。
+    """
+    def _key(t):
+        return (0 if t.get('status') == 1 else 1, str(t.get('name', '')))
+    return sorted(tasks, key=_key)
+
+
 def safe_config_name(name, *, must_yml=True):
     """把来自 URL/表单的文件名收敛成 ``configs/`` 下的单层文件名。
 
@@ -175,14 +194,52 @@ class WebApi:
         self.username = username
         self.password = password
         
-        # 强制使用高强度随机密钥，每次启动自动生成，极大提高安全性
-        # 注意：这意味着每次重启程序后，所有已登录用户都需要重新登录
-        self.secret_key = secrets.token_hex(32)
+        # ── 会话密钥持久化 ────────────────────────────────────────────
+        # 原来是每次启动 secrets.token_hex(32) 随机生成，意味着**程序一重启
+        # 所有会话就失效**，手机必须重新输一遍 16 位强口令。加上 Safari 在
+        # 明文 HTTP 站点上不提供钥匙串自动填充（系统行为，改不了），
+        # 结果就是「每次都得手打」。
+        #
+        # 现在从 .temp/webui_secret.key 读；没有就生成一次并原子写回。
+        # 放 .temp/ 是刻意的：
+        #   * 已在 .gitignore 里，不会进公开仓库
+        #   * 不在 configs/ 里，不会被打包进配置快照 / 备份盘
+        #   * 权限仅本机进程可读；泄漏的后果是"可伪造会话"，但也需要
+        #     先能读到该文件，等价于已经能读 configs/global.yml 里的口令
+        self.secret_key = self._load_or_create_secret_key()
         self.logger = logging.getLogger(__name__)
         self.stoped = True
 
         self.webapp = None
         self.webapp_thread = None
+
+    @staticmethod
+    def _load_or_create_secret_key() -> str:
+        """读（或首次生成）持久化的 Flask 会话密钥。
+
+        任何异常都回退到「临时随机密钥」并记 warning ——
+        宁可这次重启后掉登录，也不能因为磁盘只读/权限问题让 WebUI 起不来。
+        """
+        log = logging.getLogger(__name__)
+        path = os.path.join(TEMP, 'webui_secret.key')
+        try:
+            if os.path.exists(path):
+                with open(path, 'r', encoding='utf-8') as f:
+                    key = f.read().strip()
+                if len(key) >= 32:
+                    return key
+                log.warning('WebUI 会话密钥文件内容异常（长度 %d），将重新生成', len(key))
+            key = secrets.token_hex(32)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                f.write(key)
+            os.replace(tmp, path)
+            return key
+        except OSError as e:
+            log.warning('WebUI 会话密钥无法持久化（%s），改用临时密钥：'
+                        '本次重启后已登录的设备需要重新登录。', e)
+            return secrets.token_hex(32)
 
     def login_required(self, f):
         @wraps(f)
@@ -221,6 +278,13 @@ class WebApi:
             SESSION_COOKIE_SAMESITE='Lax',
         )
 
+        # ── 「保持登录」的时长 ─────────────────────────────────────────
+        # 默认 Flask 的会话是「浏览器会话级」：手机上切到别的 App、系统回收
+        # 后台，Cookie 就可能没了，回来还得重新敲 16 位强口令。
+        # 勾了「保持 30 天」→ session.permanent = True，按下面的时长存活。
+        # 没勾 → 仍是会话级，关掉浏览器即失效。
+        app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=30)
+
         @app.route('/login', methods=['GET', 'POST'])
         def login():
             if request.method == 'POST':
@@ -237,6 +301,9 @@ class WebApi:
                     str(self.password).encode('utf-8'))
                 if user_ok and pass_ok:
                     session['logged_in'] = True
+                    # 记住我：只有勾了才延长到 30 天（复选框默认勾选，
+                    # 因为这个 WebUI 基本只在本人设备上开）
+                    session.permanent = bool(request.form.get('remember'))
                     # 登录后跳回原来想去的页面（被 login_required 拦截时带过来的）
                     nxt = request.args.get('next') or ''
                     # 只接受站内相对路径，挡掉 //evil.com 这种开放重定向
@@ -805,6 +872,13 @@ class WebApi:
                         'status': status,
                         'duration': duration
                     })
+
+        # ── 排序：正在录的排前面，其余按名字 ────────────────────────────
+        # 「概况」页的第一诉求是「现在有谁在播」，40 多个任务里通常只有
+        # 两三个在录。不排序的话得一路翻到底才能确认，等于没有概况。
+        # 排序放在后端做：/api/tasks 是共用接口，前端排序只解决概况页，
+        # 别处（将来别的客户端）照样拿到乱序。
+        recording_tasks = sort_recording_tasks(recording_tasks)
 
         # Get Upload Tasks
         upload_tasks_list = []

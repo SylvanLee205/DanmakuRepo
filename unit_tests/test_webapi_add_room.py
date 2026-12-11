@@ -419,123 +419,257 @@ class TestTaskMeta(WebApiTestBase):
 
 
 class TestMobileLayoutWiring(WebApiTestBase):
-    """小屏「表格 → 卡片」的接线检查。
+    """小屏布局的接线检查。
 
-    2026-12-11 手机截图暴露的三个显示问题的根因，不在 CSS 本身，而在
-    「CSS 写好了、模板没接线」：
+    2026-12-11 两次手机截图暴露的问题，根因都不在 CSS 本身，而在
+    「CSS 写好了、模板没接线」，以及「表格被硬压成窄列」：
 
-        * 概况页状态徽章折行 —— ``.status-badge`` 没有 ``white-space: nowrap``
-        * 任务管理页一大块空行 + 后三列被推远 + 必须横向滑 ——
-          操作列的**内联** ``white-space:nowrap`` 撑宽表格，且没有
-          ``data-label`` 让卡片模式生成「标签：值」
-        * 配置管理页「编辑 / 删除」错位 —— 操作列没有 ``cell-actions``
+        第一轮：概况页徽章折行、任务管理页一大块空行 + 后三列被推远 +
+                必须横向滑、配置页「编辑/删除」错位。
+        第二轮：任务管理 / 配置页的「操作」独占一行、左边空一大半；
+                概况页 40 多个任务不排序，开播的埋在中间翻不到。
 
-    这些断言就是防止下次改模板时又把它退回去：没有 ``data-label``
-    的 ``<td>`` 在卡片模式下只会裸显示值，看不出是哪一列。
+    最终方案不再和 <table> 较劲 —— 窄屏下表格只能整张压窄或横向滚动，
+    改不成卡片。改成 div + CSS grid：
+        概况页   → 两行式卡片列表（名字+状态 / 时长·平台·链接），
+                   已开播排前、未开播默认收起
+        管理两页 → 桌面 4 列 / 手机 2 列（左信息、右操作）
+
+    这些断言防的是「下次改模板又退回表格 / 又丢掉隐藏逻辑」。
     """
 
-    # 概况页的表格在「没有录制任务」时根本不渲染，所以静态模板要单独查文件；
-    # 渲染结果只能证明「有标签出现过」，不能证明模板本身写了。
     @staticmethod
     def _template_src(name):
         d = os.path.dirname(os.path.abspath(webapi_mod.__file__))
         with open(os.path.join(d, 'templates', name), encoding='utf-8') as f:
             return f.read()
 
-    def assert_page_wired(self, path, min_labels):
+    def _page(self, path):
         r = self.client.get(path)
         self.assertEqual(r.status_code, 200, path)
-        html = r.get_data(as_text=True)
-        self.assertGreaterEqual(
-            html.count('data-label='), min_labels,
-            f'{path} 的 data-label 数量不足，卡片模式会只显示值不显示列名')
-        self.assertNotIn(
-            'white-space:nowrap', html,
-            f'{path} 里仍有内联 white-space:nowrap —— 内联样式优先级高于'
-            f'媒体查询，会把整张表撑宽、逼手机上横向滚动')
-        return html
+        return r.get_data(as_text=True)
 
-    def test_index_static_template_has_data_labels(self):
+    # ── 概况页：排序 + 收起未开播 ──────────────────────────────
+
+    def test_sort_recording_tasks_puts_live_first(self):
+        """核心诉求：一眼看到谁在播。不能靠字典序把开播的埋中间。"""
+        tasks = [
+            {'name': 'z主播', 'status': 0},
+            {'name': 'a主播', 'status': 0},
+            {'name': 'm主播', 'status': 1},
+        ]
+        out = webapi_mod.sort_recording_tasks(tasks)
+        self.assertEqual([t['name'] for t in out], ['m主播', 'a主播', 'z主播'],
+                         '开播的必须排第一，其余按名字')
+
+    def test_sort_is_stable_for_same_status(self):
+        """状态相同的顺序必须稳定，否则概况页每秒重排会看到卡片来回跳。"""
+        tasks = [{'name': n, 'status': 0} for n in ('b', 'a', 'c')]
+        first = [t['name'] for t in webapi_mod.sort_recording_tasks(tasks)]
+        for _ in range(3):
+            again = [t['name'] for t in webapi_mod.sort_recording_tasks(tasks)]
+            self.assertEqual(first, again)
+        self.assertEqual(first, ['a', 'b', 'c'])
+
+    def test_sort_handles_missing_name(self):
+        """name 缺失也不能抛异常（坏配置解析失败时字段可能没有）。"""
+        out = webapi_mod.sort_recording_tasks([
+            {'status': 1}, {'name': 'x', 'status': 0}])
+        self.assertEqual(len(out), 2)
+
+    def test_index_uses_card_list_not_table(self):
+        """概况页不再是表格：一行一张卡片，两行内容。"""
         src = self._template_src('index.html')
-        for label in ('平台', '直播间', '状态', '时长'):
-            self.assertIn(f'data-label="{label}"', src,
-                          f'index.html 的「{label}」列缺少 data-label')
-        # 任务名当卡片标题，不该加标签
-        self.assertNotIn('data-label="任务名"', src)
+        self.assertNotIn('<table', src, '概况页已改成卡片列表，不该再有 table')
+        self.assertIn('live-item', src)
+        self.assertIn('live-name', src)
+        self.assertIn('live-dur', src)
+        self.assertIn('live-link', src)
 
-    def test_index_inline_js_keeps_data_labels(self):
-        """概况页表格是被 JS 每秒重建的 —— 模板字符串漏了 data-label 的话，
-        首屏正常、一秒后全部退回无标签状态（曾经就是这样漏的）。
-
-        所以模板文件里每个标签至少要出现两次：静态 <td> 一次、
-        refreshTasks() 的模板字符串一次。
-        """
+    def test_index_hides_idle_by_default(self):
+        """未开播默认收起 —— 47 个任务里通常只有 2~3 个在播。"""
         src = self._template_src('index.html')
-        for label in ('平台', '直播间', '状态', '时长'):
-            needle = 'data-label="%s"' % label
-            self.assertEqual(
-                src.count(needle), 2,
-                'index.html 的「%s」在静态模板和 refreshTasks() 里'
-                '各需一次 data-label，实际 %d 次' % (label, src.count(needle)))
+        self.assertIn('hide-idle', src, '缺少「收起未开播」的样式钩子')
+        self.assertIn('_showIdle = false', src, '默认必须是收起状态')
+        self.assertIn('toggle-idle', src, '缺少展开/收起按钮')
 
-    def test_tasks_page_js_keeps_data_labels(self):
-        """任务页的四张表同样每秒重建，模板字符串也要接线。
+    def test_index_js_render_keeps_structure(self):
+        """卡片是被 JS 每秒重建的：模板字符串漏字段会一秒后变形。"""
+        src = self._template_src('index.html')
+        # 静态渲染 + renderTasks() 各一份
+        self.assertEqual(src.count('live-name'), 2,
+                         '静态模板与 renderTasks() 都要输出 live-name')
+        self.assertEqual(src.count('status-running'), 1)
+        self.assertIn("esc(t.name)", src, '重渲染必须转义主播名')
 
-        「输出 / 模式」出现在「渲染队列」和「渲染失败」两张表里，
-        「上传至」出现在「上传队列」和「上传失败」两张表里，
-        每处都有静态 + JS 两份，所以各 4 次；「进度」只在上传队列，2 次。
-        """
-        src = self._template_src('tasks.html')
-        for label, expected in (('输出', 4), ('模式', 4),
-                                ('上传至', 4), ('进度', 2)):
-            needle = 'data-label="%s"' % label
-            self.assertEqual(
-                src.count(needle), expected,
-                'tasks.html 的「%s」应有 %d 处 data-label（静态+JS），实际 %d 处'
-                % (label, expected, src.count(needle)))
-        self.assertEqual(src.count('class="cell-actions"'), 4,
-                         'tasks.html 的失败渲染/失败上传两处操作列（静态+JS）'
-                         '都要 cell-actions')
+    def test_index_shows_live_count(self):
+        src = self._template_src('index.html')
+        self.assertIn('live-count', src, '缺少「在播 / 总数」计数')
 
-    def test_tasks_manage_has_data_labels_and_actions(self):
+    # ── 管理两页：行式网格 ────────────────────────────────────
+
+    def test_tasks_manage_uses_row_grid(self):
         self.write_task('DMR-主播甲.yml')
-        html = self.assert_page_wired('/tasks/manage', 2)
-        self.assertIn('cell-actions', html,
-                      '操作列必须带 cell-actions，否则手机上按钮各占一行')
+        html = self._page('/tasks/manage')
+        self.assertIn('class="rows"', html)
+        self.assertIn('class="row"', html)
+        self.assertIn('c-actions', html, '操作要贴在行的右侧，不能独占一行')
+        self.assertNotIn('<table', html, '任务管理已改成行式网格')
+        self.assertNotIn('white-space:nowrap', html,
+                         '内联 nowrap 会压过媒体查询，把整页撑宽')
 
-    def test_config_list_has_data_labels_and_actions(self):
+    def test_config_list_uses_row_grid(self):
         self.write_task('DMR-主播甲.yml')
-        html = self.assert_page_wired('/config', 1)
-        self.assertIn('cell-actions', html)
+        html = self._page('/config')
+        self.assertIn('class="rows"', html)
+        self.assertIn('row-3', html, '配置页是三列版网格')
+        self.assertIn('c-file', html)
+        self.assertIn('c-actions', html)
+        self.assertNotIn('<table', html)
 
     def test_disabled_task_row_also_wired(self):
-        """停用任务行同样要接线 —— 它和启用行走同一段模板。"""
+        """停用任务行走同一段模板，也要有状态徽章和操作列。"""
         self.write_task('DMR-主播乙.yml', disabled=True)
-        html = self.client.get('/tasks/manage').get_data(as_text=True)
+        html = self._page('/tasks/manage')
         self.assertIn('已停用', html)
-        self.assertGreaterEqual(html.count('data-label='), 2)
-        self.assertIn('cell-actions', html)
+        self.assertIn('c-actions', html)
+        self.assertIn('c-status', html)
 
-    def test_stylesheet_has_card_rules(self):
-        css = self.client.get('/static/style.css').get_data(as_text=True)
+    def test_search_filter_targets_rows(self):
+        """搜索框按 data-search 过滤 .row —— 结构改了要同步改选择器，
+        否则搜索框会静默失效（最难看出来的那种 bug）。"""
+        src = self._template_src('tasks_manage.html')
+        self.assertIn('data-search=', src)
+        self.assertIn(".row[data-search]", src,
+                      '过滤用的选择器必须和行元素一致')
+
+    # ── 样式表关键规则 ────────────────────────────────────────
+
+    def test_disabled_rows_can_be_hidden(self):
+        """110 个已停用的配置会把 49 个在跑的埋掉一千多屏。
+
+        data-disabled 是模板产出、JS 读取的契约：
+        少写一边，勾选框就是死的 —— 而且不会报错，最难发现。
+        """
+        src = self._template_src('tasks_manage.html')
+        self.assertIn('data-disabled=', src, '模板必须给每行标出启用/停用')
+        self.assertIn("el.dataset.disabled === '1'", src,
+                      '过滤逻辑读的字段要和模板写的一致')
+        self.assertIn('id="hide-disabled"', src, '缺少「隐藏已停用」开关')
+
+    def test_stylesheet_has_layout_rules(self):
+        css = self._page('/static/style.css')
         for needle, why in (
-            ('content: attr(data-label)', '卡片模式的「标签：」前缀'),
-            ('.card table td.cell-actions', '操作列改用 flex 靠右'),
-            ('.table-scroll { overflow: visible; }', '卡片模式不需要横向滚动'),
-            ('white-space: normal', '解除操作列 nowrap'),
+            ('.live-item', '概况页卡片'),
+            ('.live-list.hide-idle .is-idle', '未开播收起规则'),
+            ('.rows', '行式网格容器'),
+            ('.row .c-actions', '手机端操作贴右侧'),
+            ('white-space: nowrap', '徽章/操作不折行'),
+            ('overflow-wrap: anywhere', '长文件名不撑破卡片'),
+            ('.toolbar', '搜索框与隐藏开关同一行'),
         ):
             self.assertIn(needle, css, f'style.css 缺少：{why}')
 
+    def test_live_list_wraps_to_columns_on_wide_screen(self):
+        """桌面上一张卡片横跨 970px，右边大半是空的。
+        宽屏改多列，展开 46 个未开播时也不用滚十几屏。"""
+        css = self._page('/static/style.css')
+        self.assertIn('repeat(auto-fill, minmax(300px, 1fr))', css,
+                      '宽屏应把直播卡片排成自适应多列')
+
     def test_status_badge_does_not_wrap(self):
         """徽章折成两行 = 手机上那个「显示很怪」的黑方块。"""
-        css = self.client.get('/static/style.css').get_data(as_text=True)
-        # 取 .status-badge { ... } 这一段
+        css = self._page('/static/style.css')
         start = css.index('.status-badge {')
         block = css[start:css.index('}', start)]
-        self.assertIn('white-space: nowrap', block,
-                      '状态徽章必须禁止折行')
+        self.assertIn('white-space: nowrap', block, '状态徽章必须禁止折行')
         self.assertIn('display: inline-block', block,
-                      '状态徽章必须是 inline-block，否则在 flex 单元格里会被拉伸')
+                      '状态徽章必须是 inline-block，否则在 flex 里会被拉伸')
+
+    def test_stopped_badge_is_visible_on_card(self):
+        """「未开播 / 已停用」不能用纯黑：压在 #232323 卡片上等于看不见。"""
+        css = self._page('/static/style.css')
+        start = css.index('.status-stopped {')
+        block = css[start:css.index('}', start)]
+        self.assertNotIn('background-color: #000000', block,
+                         '纯黑底色在深色卡片上没有对比度')
+
+    # ── 登录页：iOS 钥匙串自动填充 ────────────────────────────
+
+    def test_login_form_is_autofillable(self):
+        """Safari 靠 name + autocomplete 认定这是登录表单。
+
+        缺 autocomplete="current-password" 就只会当普通输入框处理，
+        不会给钥匙串建议 —— 用户每次都得手打那个 16 位强口令。
+        """
+        html = self.client.get('/login').get_data(as_text=True)
+        self.assertIn('name="username"', html)
+        self.assertIn('name="password"', html)
+        self.assertIn('autocomplete="username"', html)
+        self.assertIn('autocomplete="current-password"', html)
+        self.assertIn('type="password"', html)
+        # label 必须有：Safari 对「无标签的裸 input」判定更保守
+        self.assertIn('for="username"', html)
+        self.assertIn('for="password"', html)
+
+    def test_login_hints_https_for_autofill(self):
+        """Safari 只在 HTTPS 提供自动填充，页面上要写明这一点，
+        否则用户会以为是程序写错了。"""
+        html = self.client.get('/login').get_data(as_text=True)
+        self.assertIn('https://', html.lower())
+
+    # ── 会话：勾了「保持登录」才延长 ──────────────────────────
+
+    def test_remember_me_extends_session(self):
+        """复选框不能只是摆设。
+
+        手机切后台常被系统回收 Cookie，30 天有效期能少敲很多次口令；
+        但没勾的时候必须仍然是会话级 —— 否则在公共电脑上勾与不勾没区别，
+        用户以为「没记住」，实际上 Cookie 躺在磁盘上。
+        """
+        c = self.app.test_client()
+        c.post('/login', data={'username': 'admin',
+                               'password': 'test-pw-123',
+                               'remember': 'yes'})
+        with c.session_transaction() as s:
+            self.assertTrue(s.permanent, '勾了「保持登录」会话必须是永久型')
+
+        c2 = self.app.test_client()
+        c2.post('/login', data={'username': 'admin',
+                                'password': 'test-pw-123'})
+        with c2.session_transaction() as s:
+            self.assertFalse(s.permanent, '没勾就必须是浏览器会话级')
+
+    def test_permanent_lifetime_is_30_days(self):
+        """配置了永久会话却沿用 Flask 默认 31 天/不生效，都是隐性 bug。"""
+        self.assertEqual(self.app.config['PERMANENT_SESSION_LIFETIME'].days, 30)
+
+    def test_secret_key_survives_restart(self):
+        """原来每次启动都随机生成密钥 → 一重启全员掉登录。
+
+        这个 WebUI 是「外面用手机看」，重启后重新输 16 位口令很难受。
+        用 mock 把 TEMP 指到临时目录，别在真实项目里留下密钥。
+        """
+        from unittest import mock
+        with mock.patch.object(webapi_mod, 'TEMP', self.tmp):
+            a = WebApi(_pipe(), host='127.0.0.1', port=5000,
+                       force_login=True, username='admin', password='x')
+            b = WebApi(_pipe(), host='127.0.0.1', port=5000,
+                       force_login=True, username='admin', password='x')
+            self.assertEqual(a.secret_key, b.secret_key,
+                             '同一台机器上两次启动必须拿到同一个密钥')
+            self.assertTrue(os.path.exists(
+                os.path.join(self.tmp, 'webui_secret.key')))
+
+    def test_secret_key_falls_back_when_readonly(self):
+        """磁盘只读时不能连 WebUI 一起挂掉：回退到临时密钥即可。"""
+        from unittest import mock
+        with mock.patch.object(webapi_mod, 'TEMP', self.tmp), \
+                mock.patch('builtins.open', side_effect=OSError('readonly')):
+            api = WebApi(_pipe(), host='127.0.0.1', port=5000,
+                         force_login=True, username='admin', password='x')
+        self.assertGreaterEqual(len(api.secret_key), 32,
+                                '必须给出一个可用的临时密钥而不是抛异常')
 
 
 if __name__ == '__main__':

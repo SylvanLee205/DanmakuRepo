@@ -12,11 +12,36 @@
         {% if error %}
         <div class="login-error">{{ error }}</div>
         {% endif %}
-        <form method="post">
-            <input type="text" name="username" placeholder="用户名" required>
-            <input type="password" name="password" placeholder="密码" required>
+        {# autocomplete 属性是给 iOS/浏览器「密码自动填充」识别用的：
+             name=username + autocomplete="username"
+             name=password + autocomplete="current-password"
+           少一个 Safari 就不认定这是登录表单。
+           ⚠️ 但 Safari 只在 **HTTPS** 站点提供自动填充，
+           http:// 或 http://<内网IP> 会被系统主动屏蔽 —— 这是系统行为，
+           不是表单写错了。用 https://<机器名>.ts.net 访问才会出现钥匙串建议。 #}
+        <form method="post" action="{{ url_for('login') }}">
+            <label class="sr-only" for="username">用户名</label>
+            <input type="text" id="username" name="username"
+                   placeholder="用户名" required
+                   autocomplete="username" autocapitalize="none"
+                   autocorrect="off" spellcheck="false">
+
+            <label class="sr-only" for="password">密码</label>
+            <input type="password" id="password" name="password"
+                   placeholder="密码" required
+                   autocomplete="current-password">
+
+            <label class="remember-me">
+                <input type="checkbox" name="remember" value="yes" checked>
+                <span>在这台设备上保持登录 30 天</span>
+            </label>
+
             <button type="submit">登录</button>
         </form>
+        <p class="login-tip">
+            想在 iPhone 上用钥匙串自动填充，需要用
+            <code>https://</code> 地址访问（Safari 会屏蔽明文 HTTP 站点的自动填充）。
+        </p>
     </div>
 </body>
 </html>
