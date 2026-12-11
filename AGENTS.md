@@ -54,21 +54,42 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 749 个测试
+python -m unittest discover -s unit_tests -t .   :: 761 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
 ```
 
-## 当前状态（2026-11-29 22:45 快照，细节看 HANDOVER.md 第 2 节）
+> **别忘了干净克隆也要能过**。测试里不许硬编码 `F:\DanmakuRepo`、不许读
+> `configs/global.yml`（那是用户配置，公开仓库里只有 `global.example.yml`，
+> 首次跑 `Setup.bat` 才生成）。2026-12-11 就栽了这两条，本地全绿、克隆一跑就挂。
+> 自查方法：临时把 `configs/global.yml` 移走再跑全量。
 
-- DMR + 守护进程运行中（11-29 **21:46 开机自启**拉起；session 0 守护 + session 1 界面）
-- 当前 **4 路录制**中（断尾人类 / 最优解 / 猫不懒 / 羊村第一萌）
-- 任务配置 45 个（另有停用归档在 `configs/temp/`）；状态库 `logs/dmr_state.db` 1.25MB / 36 场次 / 163 产物
+## 当前状态（2026-12-11 20:40 快照，细节看 HANDOVER.md 第 2 节）
+
+- DMR + 守护进程运行中（12-11 **20:22 重启**过，PID 20548/17612，守护 8560）
+- 任务配置 49 个启用 + 110 个停用（`configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
-- `enabled_plugins` 顺序是 `['cleaner', 'downloader', 'render', 'uploader']` —— 顺序=启动顺序，
-  cleaner 必须在前（它是纯消费者），downloader 在 render 前、uploader 在 render 后
+- `enabled_plugins` = `['cleaner', 'downloader', 'render', 'uploader', 'webservice']`
+  —— 顺序=启动顺序，cleaner 必须在前（纯消费者），downloader 在 render 前、uploader 在 render 后
+- **WebUI 已启用**：`0.0.0.0:5000`，强口令（见 `configs/global.yml`，不入库）。
+  手机经 Tailscale 访问 `http://<本机 Tailscale IP>:5000`
+
+### 2026-12-11 这一轮做了什么
+
+`/add` + `/tasks/*` 上线一天后做了一次地毯式复查，修掉 8 个真问题
+（详见 `docs/CHANGELOG.md` 顶部「修复与加固」一节）。最值得记住的三个：
+
+1. **`config_edit` 原来只查 `configs/`** —— 任务管理页给停用任务也生成了「编辑」
+   链接，一点就 File not found。现在两个目录都查，保存回原目录。
+2. **停用撞名的时间戳后缀，启用时没摘** → 任务名变了，`dmr_state.db` 里
+   按任务名记的进度全丢。现在识别 `-\d{14}$` 并恢复原名。
+3. **主播名里的 ` #` 会截断 `output_dir`**（YAML 注释）→ 两个主播产物叠进
+   同一目录。现在走 `yaml_squote()`，WebUI 和命令行统一用 `build_task_yaml()`。
+
+**排查这类问题的抓手**：`os.path.join` 拼出来的路径没加引号就进 YAML、
+文件名直接当任务名用（改了名 = 新任务）、两个入口各写一份相同的生成逻辑。
 
 ## 未验证 / 待办（别当成已完成）
 
