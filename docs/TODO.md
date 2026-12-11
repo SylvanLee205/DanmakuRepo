@@ -377,7 +377,7 @@ session 0 的守护循环会兜底起一个（无窗口）实例，届时 Start_
 用户已执行 reg add DefaultPassword（netplwizard 在 Server 上不显示自动登录勾选框，
 因为安全策略要求登录时按 Ctrl+Alt+Del，这是已知行为，改注册表是正规路径）。
 四要素已齐：AutoAdminLogon=1 / DefaultUserName=Administrator /
-DefaultDomainName=win-e462mto1sb0 / DefaultPassword 已存 / ForceAutoLogon=0。
+DefaultDomainName=<本机主机名> / DefaultPassword 已存 / ForceAutoLogon=0。
 DMR-Status.bat 的"自动登录"行已变绿。
 
 ### 重启验证清单（按顺序）

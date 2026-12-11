@@ -1,10 +1,10 @@
 """对个人敏感信息做打码替换。
 
 替换规则（只动确实是用户自己的内容，上游自带的不动）：
-    Tailscale IP    100.75.58.27      → 100.x.y.z
-    Tailscale 域名  tail506a91.ts.net → <设备名>.ts.net
-    内网 IP         192.168.5.5       → 192.168.x.x
-    用户邮箱        1871163532@qq.com → you@example.com
+    Tailscale IP    100.x.y.z      → 100.x.y.z
+    Tailscale 域名  <tailnet>.ts.net → <设备名>.ts.net
+    内网 IP         192.168.x.x       → 192.168.x.x
+    用户邮箱        you@example.com → you@example.com
     抖音房间号      <真实号>          → 123456789（示例号）
 
 默认 dry-run，加 --apply 才真改。
