@@ -38,18 +38,29 @@
     </div>
     {% endif %}
 
+    {# 状态不再单独占一列，也不再画成"看起来像按钮"的徽章。
+       原来那一列是绿底白字的圆角块，和右边的「停用」按钮视觉重量一样，
+       用户的原话是「启用中这个状态像一个按钮，和停用都是按钮」，
+       而且一个在上一行、一个在下一行，看着就错开了。
+
+       现在改成：状态由**左侧色条 + 名字后面一个小圆点**表达。
+         绿色条纹 + 绿点 = 启用中
+         灰色条纹 + 灰点 = 已停用
+       这样一列扫下来就能看出哪些是活的，且不和右边的动作按钮抢戏。
+       右侧三个动作（停用/启用 · 编辑 · 删除）永远在同一行、同一基线。 #}
     <div class="rows" id="task-rows">
-        <div class="row row-head">
+        <div class="row row-head row-3">
             <span>主播 / 任务</span>
             <span>房间号</span>
-            <span>状态</span>
             <span>操作</span>
         </div>
 
         {% for r in rows %}
-        <div class="row" data-search="{{ (r.taskname ~ ' ' ~ r.rid)|lower }}"
+        <div class="row row-3 {{ 'is-off' if r.disabled else 'is-on' }}"
+             data-search="{{ (r.taskname ~ ' ' ~ r.rid)|lower }}"
              data-disabled="{{ 1 if r.disabled else 0 }}">
             <span class="c-name">
+                <span class="state-dot" title="{{ '已停用' if r.disabled else '启用中' }}"></span>
                 {{ r.taskname }}
                 {% if r.broken %}
                 <span class="c-warn">
@@ -62,13 +73,6 @@
                 {% if r.rid %}<code>{{ r.rid }}</code>
                 {% elif r.url %}<span class="c-urlnote">{{ r.url[:40] }}</span>
                 {% else %}<span class="c-none">—</span>{% endif %}
-            </span>
-            <span class="c-status">
-                {% if r.disabled %}
-                <span class="status-badge status-stopped">已停用</span>
-                {% else %}
-                <span class="status-badge status-running">启用中</span>
-                {% endif %}
             </span>
             <span class="c-actions">
                 {# 用 button 而不是 <a href="javascript:...">：
@@ -93,6 +97,10 @@
         {% endfor %}
     </div>
 
+    <p class="legend">
+        <span class="state-dot is-on"></span> 启用中
+        <span class="state-dot is-off"></span> 已停用
+    </p>
     <p id="no-match" class="hint" style="display:none;">没有匹配的任务。</p>
 </div>
 

@@ -15,7 +15,7 @@ from DMR.utils import *
 # DMR.utils 是「星号重导出」的集中地，但它只导 utils/ 下的子模块，
 # 不含 DMR/paths.py —— paths 里的 ROOT/CONFIGS/TEMP 从来没有进过 utils。
 # 这里必须显式导入，否则 .temp/ 下持久化会话密钥会直接 NameError。
-from DMR.paths import TEMP
+from DMR.paths import TEMP, ROOT
 
 
 # ──────────────────────────────────────────────────────────────
@@ -104,19 +104,159 @@ def _taskname_of(filename: str) -> str:
     return stem
 
 
-def sort_recording_tasks(tasks):
-    """正在录的排前面，同组内按主播名（中文按拼音序）排。
+def sort_recording_tasks(tasks, last_live=None):
+    """正在录的排最前，其余按「最后开播时间」倒序。
 
     为什么排序要放在后端（而不是只在前端 sort）：
     ``/api/tasks`` 是共用接口，将来别的客户端（脚本、别的页面）也吃这份数据。
     前端排序只能救「概况」页，接口本身的顺序仍然是乱的。
 
-    二级键取名字是**必须**的：状态相同的任务之间如果顺序不稳定，
-    概况页每秒重排一次就会看到卡片来回跳。
+    排序规则（用户 2026-12-12 明确要求）：
+
+        1. 正在录制的排最前 —— 一眼看到谁在播；
+        2. 组内按**最后开播时间**倒序 —— 刚开播的在前，
+           很久没播的沉到最后。未开播的也按这个规则，不再是纯字典序；
+        3. 最后才用名字做三级键 —— **必须**有稳定的兜底键，
+           否则每秒重排一次会看到卡片来回跳。
+
+    ``last_live`` 是 ``{taskname: unix_ts}``，来自状态库的场次记录。
+    取不到的任务（新加的、还没开播过的）按 0 处理，自然排在最后。
     """
+    last_live = last_live or {}
+
     def _key(t):
-        return (0 if t.get('status') == 1 else 1, str(t.get('name', '')))
+        name = str(t.get('name', ''))
+        try:
+            ts = int(last_live.get(name, 0) or 0)
+        except (TypeError, ValueError):
+            ts = 0
+        return (0 if t.get('status') == 1 else 1, -ts, name)
+
     return sorted(tasks, key=_key)
+
+
+def humanize_ago(ts, now=None, what='开播'):
+    """把时间戳说成「3 小时前开播」这种人话。
+
+    只用于概况页的辅助信息，粗糙一点没关系 —— 重点是让人不用自己算。
+    时间戳为 0 / 空 / 非法时返回空串，模板侧据此决定要不要渲染。
+
+    ``what`` 用于区分数据来源：状态库给的是「开播」时刻，
+    目录回退拿到的是「产出文件」时刻，严格说是「录过」，不要混着说。
+    """
+    try:
+        ts = int(ts or 0)
+    except (TypeError, ValueError):
+        return ''
+    if ts <= 0:
+        return ''
+    delta = max(0, int((now if now is not None else time.time()) - ts))
+    if delta < 60:
+        return '刚刚%s' % what
+    if delta < 3600:
+        return '%d 分钟前%s' % (delta // 60, what)
+    if delta < 86400:
+        return '%d 小时前%s' % (delta // 3600, what)
+    if delta < 86400 * 30:
+        return '%d 天前%s' % (delta // 86400, what)
+    return '很久没开播'
+
+
+#: 「最近开播」目录扫描缓存：``{path: (检查时刻, 结果时间戳)}``。
+#: 概况页每 1~2 秒轮询一次 ``/api/tasks``，每次都去 scandir 几十个目录
+#: 是白烧 IO —— 「最后开播」的粒度是分钟级，缓存半分钟完全够用。
+_DIR_MTIME_TTL = 30
+_dir_mtime_cache = {}
+
+
+#: 录制产物文件名里内嵌的开播时刻：``主播-2026年12月12日07点32分.ts``。
+#: 这是 output_name 模板 ``{CTIME...}`` 的产物，比 mtime 准 ——
+#: 一场 6 小时的直播，mtime 是「结束时刻」，取它会把开播时间说晚 6 小时。
+_RE_CTIME_CN = re.compile(r'(\d{4})年(\d{1,2})月(\d{1,2})日(\d{1,2})点(\d{1,2})分')
+#: 老格式 / ``[正在录制]主播-20261212-073200-Part001.ts``。
+_RE_CTIME_NUM = re.compile(r'(?<!\d)(\d{8})-(\d{6})(?!\d)')
+
+
+def parse_start_from_name(filename):
+    """从录制文件名里抠出开播时间戳；抠不到返回 0。
+
+    只认两种模板产物，认不出就交给调用方用 mtime 兜底 —— 宁可粗一点，
+    也不要在这里堆一堆猜格式的正则，改出误判反而更糟。
+    """
+    name = os.path.basename(str(filename or ''))
+    if not name:
+        return 0
+    m = _RE_CTIME_CN.search(name)
+    if m:
+        try:
+            return int(time.mktime((int(m.group(1)), int(m.group(2)),
+                                    int(m.group(3)), int(m.group(4)),
+                                    int(m.group(5)), 0, 0, 0, -1)))
+        except (ValueError, OverflowError):
+            pass
+    m = _RE_CTIME_NUM.search(name)
+    if m:
+        try:
+            return int(time.mktime(time.strptime(m.group(1) + m.group(2),
+                                                 '%Y%m%d%H%M%S')))
+        except (ValueError, OverflowError):
+            pass
+    return 0
+
+
+def _scan_newest_start(path):
+    """目录里「最近一次开播」的时间戳；空目录/不存在/无权限都返回 0。
+
+    取每个文件的 ``max(文件名里的开播时刻, mtime)`` 再取最大：
+
+      * 文件名里的时刻是**开播**语义，正是排序需要的；
+      * mtime 兜底认不出的文件名，同时也能捕捉到「正在写的那一段」
+        （``[正在录制]xxx-Part001.ts`` 的 mtime 就是此刻）；
+      * 两者取大，避免"文件名时间解析成功但文件其实被重写过"的低估。
+    """
+    best = 0
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if not e.is_file():
+                        continue
+                    m = int(e.stat().st_mtime)
+                except OSError:
+                    continue
+                ts = parse_start_from_name(e.name)
+                if ts <= 0 or ts > m + 86400 * 2:
+                    # 解析出来的时刻比 mtime 还晚两天，基本是误判（比如名字里
+                    # 带了个不像时间的数字串），退回 mtime 更安全。
+                    ts = m
+                if ts > best:
+                    best = ts
+    except OSError:
+        return 0
+    return best
+
+
+def newest_start_in_dir(path, ttl=None, now=None):
+    """带缓存的 :func:`_scan_newest_start`。
+
+    ``ttl=0`` 表示绕过缓存（测试用）。缓存超过 500 条时整体清掉 ——
+    正常只有几十个主播目录，涨到 500 说明路径在变（任务改名/换盘），
+    留着旧键没有意义。
+    """
+    if not path:
+        return 0
+    if ttl is None:
+        ttl = _DIR_MTIME_TTL
+    now = time.time() if now is None else now
+    if ttl > 0:
+        hit = _dir_mtime_cache.get(path)
+        if hit and (now - hit[0]) < ttl:
+            return hit[1]
+    val = _scan_newest_start(path)
+    if len(_dir_mtime_cache) > 500:
+        _dir_mtime_cache.clear()
+    _dir_mtime_cache[path] = (now, val)
+    return val
 
 
 def safe_config_name(name, *, must_yml=True):
@@ -278,12 +418,22 @@ class WebApi:
             SESSION_COOKIE_SAMESITE='Lax',
         )
 
-        # ── 「保持登录」的时长 ─────────────────────────────────────────
-        # 默认 Flask 的会话是「浏览器会话级」：手机上切到别的 App、系统回收
-        # 后台，Cookie 就可能没了，回来还得重新敲 16 位强口令。
-        # 勾了「保持 30 天」→ session.permanent = True，按下面的时长存活。
-        # 没勾 → 仍是会话级，关掉浏览器即失效。
-        app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=30)
+        # ── 「登录一次就长期有效」 ─────────────────────────────────────
+        # 这个 WebUI 只能经 Tailscale（100.64.0.0/10）访问，暴露面本来就极小；
+        # 而每次重启/每次切 App 都要在手机上敲一遍 16 位强口令，代价远大于收益。
+        # 所以默认给一个很长的会话有效期（10 年），等价于「登录一次就记住」。
+        #
+        # 想收紧的话在 global.yml 里加一行：
+        #     webservice_kernel_args:
+        #       remember_days: 30
+        # 会话密钥已持久化在 .temp/webui_secret.key，重启不会让 Cookie 失效。
+        try:
+            remember_days = int(self.kwargs.get('remember_days') or 3650)
+        except (TypeError, ValueError):
+            remember_days = 3650
+        remember_days = max(1, min(remember_days, 3650))
+        app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=remember_days)
+        self.remember_days = remember_days
 
         @app.route('/login', methods=['GET', 'POST'])
         def login():
@@ -301,9 +451,9 @@ class WebApi:
                     str(self.password).encode('utf-8'))
                 if user_ok and pass_ok:
                     session['logged_in'] = True
-                    # 记住我：只有勾了才延长到 30 天（复选框默认勾选，
-                    # 因为这个 WebUI 基本只在本人设备上开）
-                    session.permanent = bool(request.form.get('remember'))
+                    # 无条件长期有效：见上面 PERMANENT_SESSION_LIFETIME 的说明。
+                    # 想「关掉浏览器就退出」的话，用右上角的「退出」清 Cookie。
+                    session.permanent = True
                     # 登录后跳回原来想去的页面（被 login_required 拦截时带过来的）
                     nxt = request.args.get('next') or ''
                     # 只接受站内相对路径，挡掉 //evil.com 这种开放重定向
@@ -847,6 +997,83 @@ class WebApi:
 
         return app
 
+    def _state_repo(self):
+        """拿到状态库实例（拿不到就返回 None）。
+
+        状态库是注入到 **downloader 插件**的（见 DMR/__init__.py 的
+        ``plugin_config['state_repo']`），不在 engine 上。
+        engine 上只有主程序的 ``DanmakuRepo.state_repo``，那是另一层对象，
+        这里两个都试一下，避免依赖某一种装配方式。
+        """
+        if not self.engine:
+            return None
+        plugin = (self.engine.plugin_dict or {}).get('downloader') or {}
+        repo = getattr(plugin.get('class'), 'state_repo', None)
+        if repo is not None:
+            return repo
+        return getattr(self.engine, 'state_repo', None)
+
+    def _task_output_dirs(self):
+        """``{taskname: 录制目录绝对路径}``，取自各任务的 ``output_dir``。
+
+        为什么不直接拼 ``source_root()/<主播名>``：任务名和目录名**并不总是**
+        一致（老配置沿用旧目录名、有的任务加了后缀）。用配置里声明的
+        ``output_dir`` 才是唯一可靠映射，而且它本来就是写盘用的那个路径。
+        """
+        out = {}
+        if not (self.engine and 'downloader' in self.engine.plugin_dict):
+            return out
+        downloader = self.engine.plugin_dict['downloader'].get('class')
+        if not downloader:
+            return out
+        for taskname, task in (getattr(downloader, 'download_tasks', None) or {}).items():
+            d = getattr(task, 'output_dir', None)
+            if not d:
+                continue
+            # 配置里普遍写相对路径（./直播回放/原视频/xx），相对的是项目根
+            out[str(taskname)] = d if os.path.isabs(d) else os.path.join(ROOT, d)
+        return out
+
+    def get_last_live_map(self):
+        """``{taskname: 最后开播时间戳}`` —— 状态库为主，目录为辅。
+
+        **为什么需要两路**（2026-12-12 实测）：
+          * 状态库 ``sessions`` 表只有 31 行 / 12 个任务，而任务有 44 个、
+            主播目录 56 个。其余三十多个任务一律落在「很久没开播」，
+            用户看到的排序就等于没排 —— 但实际上它们当中不少昨晚还在录
+            （``直播回放/原视频/忧郁敏`` 最新文件就在几个小时前）。
+            状态库是 2026-11 才落地的，历史场次根本没进去。
+          * 目录里的文件名自带开播时刻（``{CTIME}`` 模板），是现成的权威数据。
+
+        合并规则：**取两者较大值**。状态库更新则用状态库；状态库没有记录
+        （或记录比磁盘旧）就用目录。任一来源异常都只丢这一路，不让整页 500。
+
+        成本：56 个目录 scandir 实测 2ms，另有 30 秒缓存兜住每秒轮询。
+        """
+        out = {}
+
+        # ── 1. 状态库（最准，开播时刻是录下来的，不是文件名推的） ──
+        repo = self._state_repo()
+        if repo is not None:
+            try:
+                for s in repo.list_sessions():
+                    ts = int(s.started_at or 0)
+                    if ts > out.get(s.taskname, 0):
+                        out[s.taskname] = ts
+            except Exception as e:                            # noqa: BLE001
+                self.logger.warning(f'读取状态库场次失败，改用录制目录推算：{e}')
+
+        # ── 2. 录制目录（覆盖状态库里没有的任务） ──────────────────
+        try:
+            for taskname, path in self._task_output_dirs().items():
+                ts = newest_start_in_dir(path)
+                if ts > out.get(taskname, 0):
+                    out[taskname] = ts
+        except Exception as e:                                # noqa: BLE001
+            self.logger.warning(f'扫描录制目录失败，仅用状态库排序：{e}')
+
+        return out
+
     def get_tasks_data(self):
         # Get Recording Tasks
         recording_tasks = []
@@ -873,12 +1100,18 @@ class WebApi:
                         'duration': duration
                     })
 
-        # ── 排序：正在录的排前面，其余按名字 ────────────────────────────
+        # ── 排序：正在录的最前，其余按最后开播时间倒序 ──────────────────
         # 「概况」页的第一诉求是「现在有谁在播」，40 多个任务里通常只有
-        # 两三个在录。不排序的话得一路翻到底才能确认，等于没有概况。
-        # 排序放在后端做：/api/tasks 是共用接口，前端排序只解决概况页，
-        # 别处（将来别的客户端）照样拿到乱序。
-        recording_tasks = sort_recording_tasks(recording_tasks)
+        # 两三个在录。用户 2026-12-12 的要求：未开播的不必收起，
+        # 但**刚播过的要排在前面**，很久没播的沉到最后 —— 这样不用翻页
+        # 也能看出「最近活跃的是谁」。
+        last_live = self.get_last_live_map()
+        now_ts = time.time()
+        for t in recording_tasks:
+            ts = last_live.get(t['name'], 0)
+            t['last_live_ts'] = ts
+            t['last_live_text'] = humanize_ago(ts, now_ts)
+        recording_tasks = sort_recording_tasks(recording_tasks, last_live)
 
         # Get Upload Tasks
         upload_tasks_list = []

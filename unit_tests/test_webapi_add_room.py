@@ -21,6 +21,7 @@ import os
 import queue
 import shutil
 import tempfile
+import time
 import unittest
 
 import yaml
@@ -421,21 +422,24 @@ class TestTaskMeta(WebApiTestBase):
 class TestMobileLayoutWiring(WebApiTestBase):
     """小屏布局的接线检查。
 
-    2026-12-11 两次手机截图暴露的问题，根因都不在 CSS 本身，而在
+    2026-12-11 起三轮手机截图暴露的问题，根因都不在 CSS 本身，而在
     「CSS 写好了、模板没接线」，以及「表格被硬压成窄列」：
 
         第一轮：概况页徽章折行、任务管理页一大块空行 + 后三列被推远 +
                 必须横向滑、配置页「编辑/删除」错位。
         第二轮：任务管理 / 配置页的「操作」独占一行、左边空一大半；
                 概况页 40 多个任务不排序，开播的埋在中间翻不到。
+        第三轮：状态徽章长得像按钮、和「停用」错行；未开播的不该收起，
+                但应按「最后开播时间」排序。
 
     最终方案不再和 <table> 较劲 —— 窄屏下表格只能整张压窄或横向滚动，
     改不成卡片。改成 div + CSS grid：
-        概况页   → 两行式卡片列表（名字+状态 / 时长·平台·链接），
-                   已开播排前、未开播默认收起
-        管理两页 → 桌面 4 列 / 手机 2 列（左信息、右操作）
+        概况页   → 两行式卡片列表（名字+状态点 / 时长或最后开播·平台·链接），
+                   在播的排最前，其余按最后开播时间倒序
+        管理两页 → 桌面 3 列 / 手机 2 列（左信息、右操作），
+                   状态用左侧色条 + 名字前的小圆点表达，不占列
 
-    这些断言防的是「下次改模板又退回表格 / 又丢掉隐藏逻辑」。
+    这些断言防的是「下次改模板又退回表格 / 又丢掉排序 / 又把状态画成按钮」。
     """
 
     @staticmethod
@@ -449,7 +453,7 @@ class TestMobileLayoutWiring(WebApiTestBase):
         self.assertEqual(r.status_code, 200, path)
         return r.get_data(as_text=True)
 
-    # ── 概况页：排序 + 收起未开播 ──────────────────────────────
+    # ── 概况页：排序（在播优先 + 最后开播倒序） ────────────────
 
     def test_sort_recording_tasks_puts_live_first(self):
         """核心诉求：一眼看到谁在播。不能靠字典序把开播的埋中间。"""
@@ -461,6 +465,32 @@ class TestMobileLayoutWiring(WebApiTestBase):
         out = webapi_mod.sort_recording_tasks(tasks)
         self.assertEqual([t['name'] for t in out], ['m主播', 'a主播', 'z主播'],
                          '开播的必须排第一，其余按名字')
+
+    def test_sort_orders_by_last_live_desc(self):
+        """用户 2026-12-12 的要求：未开播的也按「最后开播」倒序，
+        刚播过的在前，很久没播的沉到最后。"""
+        tasks = [{'name': n, 'status': 0} for n in ('old', 'new', 'mid')]
+        last = {'old': 1000, 'new': 3000, 'mid': 2000}
+        out = webapi_mod.sort_recording_tasks(tasks, last)
+        self.assertEqual([t['name'] for t in out], ['new', 'mid', 'old'])
+
+    def test_sort_live_first_then_last_live(self):
+        """在播组内部同样按最后开播倒序（实际上就是谁刚开始播谁在前）。"""
+        tasks = [
+            {'name': 'a', 'status': 1},
+            {'name': 'b', 'status': 1},
+            {'name': 'c', 'status': 0},
+        ]
+        last = {'a': 100, 'b': 900, 'c': 9999}
+        out = webapi_mod.sort_recording_tasks(tasks, last)
+        self.assertEqual([t['name'] for t in out], ['b', 'a', 'c'],
+                         '在播的永远在前，即使在播的最后开播时间更早')
+
+    def test_sort_without_last_live_falls_back_to_name(self):
+        """状态库读不到时（新任务、状态库损坏）不能崩，退化成按名字。"""
+        out = webapi_mod.sort_recording_tasks(
+            [{'name': n, 'status': 0} for n in ('b', 'a', 'c')])
+        self.assertEqual([t['name'] for t in out], ['a', 'b', 'c'])
 
     def test_sort_is_stable_for_same_status(self):
         """状态相同的顺序必须稳定，否则概况页每秒重排会看到卡片来回跳。"""
@@ -477,6 +507,96 @@ class TestMobileLayoutWiring(WebApiTestBase):
             {'status': 1}, {'name': 'x', 'status': 0}])
         self.assertEqual(len(out), 2)
 
+    def test_humanize_ago(self):
+        """"3 小时前开播"这类文案；时间戳 0/空/非法时要返回空串，
+        模板侧据此决定是否渲染，不能显示成 1970 年。"""
+        now = 10_000_000
+        self.assertEqual(webapi_mod.humanize_ago(0, now), '')
+        self.assertEqual(webapi_mod.humanize_ago(None, now), '')
+        self.assertEqual(webapi_mod.humanize_ago('bad', now), '')
+        self.assertIn('分钟', webapi_mod.humanize_ago(now - 300, now))
+        self.assertIn('小时', webapi_mod.humanize_ago(now - 7200, now))
+        self.assertIn('天', webapi_mod.humanize_ago(now - 86400 * 3, now))
+
+    def test_humanize_ago_custom_verb(self):
+        """目录回退拿到的是「产出文件时刻」，说出来是「录过」不是「开播」。"""
+        now = 10_000_000
+        self.assertIn('录过', webapi_mod.humanize_ago(now - 7200, now, '录过'))
+        self.assertNotIn('开播', webapi_mod.humanize_ago(now - 7200, now, '录过'))
+
+    # ── 概况页：状态库缺数据时用录制目录兜底 ────────────────────
+
+    def test_parse_start_from_name(self):
+        """录制文件名里带 {CTIME}，这是比 mtime 更准的「开播时刻」。"""
+        ts = webapi_mod.parse_start_from_name('忧郁敏-2026年12月12日07点32分.ts')
+        self.assertEqual(ts, int(time.mktime((2026, 12, 12, 7, 32, 0, 0, 0, -1))))
+        # 老格式 / 正在录制的分段文件
+        ts2 = webapi_mod.parse_start_from_name(
+            '[正在录制]莉雅老师-20261211-191951-Part001.ass')
+        self.assertEqual(ts2, int(time.mktime((2026, 12, 11, 19, 19, 51, 0, 0, -1))))
+        # 认不出就返回 0，交给 mtime 兜底，绝不猜
+        self.assertEqual(webapi_mod.parse_start_from_name('随便.mp4'), 0)
+        self.assertEqual(webapi_mod.parse_start_from_name(''), 0)
+
+    def test_newest_start_in_dir_reads_filenames(self):
+        """「最近开播」取目录里所有文件的最新开播时刻。
+
+        状态库只认识 12 个任务（2026-12-12 实测），而任务有 44 个 ——
+        剩下三十多个全靠这条路，否则一律显示「很久没开播」。
+        """
+        d = os.path.join(self.tmp, 'rec', '主播A')
+        os.makedirs(d, exist_ok=True)
+        for n in ('主播A-2026年12月01日10点00分.ts',
+                  '主播A-2026年12月12日07点32分.ts',
+                  '主播A-2026年11月20日23点00分.ts'):
+            open(os.path.join(d, n), 'w').close()
+        ts = webapi_mod.newest_start_in_dir(d, ttl=0)
+        self.assertEqual(ts, int(time.mktime((2026, 12, 12, 7, 32, 0, 0, 0, -1))))
+
+    def test_newest_start_in_dir_handles_missing(self):
+        self.assertEqual(webapi_mod.newest_start_in_dir('', ttl=0), 0)
+        self.assertEqual(
+            webapi_mod.newest_start_in_dir(os.path.join(self.tmp, '不存在'), ttl=0), 0)
+
+    def test_newest_start_in_dir_uses_mtime_when_name_unparsable(self):
+        """文件名认不出时间（用户手改名、别的下载器产物）时退回 mtime。"""
+        d = os.path.join(self.tmp, 'rec', '主播B')
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, '乱七八糟.mp4')
+        open(p, 'w').close()
+        ts = time.time() - 3600
+        os.utime(p, (ts, ts))
+        got = webapi_mod.newest_start_in_dir(d, ttl=0)
+        self.assertAlmostEqual(got, int(ts), delta=2)
+
+    def test_last_live_map_merges_state_and_disk(self):
+        """状态库与目录取较大值：谁的记录新用谁的。"""
+        api = WebApi(_pipe(), host='127.0.0.1', port=5000, force_login=False)
+        d = os.path.join(self.tmp, 'rec', '主播C')
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, '主播C-2026年12月12日07点32分.ts'), 'w').close()
+
+        class _Task:
+            output_dir = d
+
+        class _Dl:
+            download_tasks = {'主播C': _Task(), '主播D': _Task()}
+
+        class _Eng:
+            plugin_dict = {'downloader': {'class': _Dl()}}
+
+        api.engine = _Eng()
+        got = api.get_last_live_map()
+        self.assertIn('主播C', got)
+        self.assertGreater(got['主播C'], 0)
+
+    def test_index_shows_last_live_text_for_idle(self):
+        """未开播卡片必须显示「N 小时前开播」，不能是空白。"""
+        src = self._template_src('index.html')
+        self.assertIn('last_live_text', src)
+        self.assertIn('还没有开播记录', src,
+                      '从来没录过的任务要说清楚，而不是留空')
+
     def test_index_uses_card_list_not_table(self):
         """概况页不再是表格：一行一张卡片，两行内容。"""
         src = self._template_src('index.html')
@@ -486,12 +606,17 @@ class TestMobileLayoutWiring(WebApiTestBase):
         self.assertIn('live-dur', src)
         self.assertIn('live-link', src)
 
-    def test_index_hides_idle_by_default(self):
-        """未开播默认收起 —— 47 个任务里通常只有 2~3 个在播。"""
+    def test_index_shows_all_tasks_no_collapse(self):
+        """用户 2026-12-12 明确不要「收起未开播」——
+
+        「不用把未开播的收起来，只要把正在播的顺序排在前面就可以了」。
+        所以模板里不该再有 hide-idle / toggle-idle 这套收起逻辑。
+        """
         src = self._template_src('index.html')
-        self.assertIn('hide-idle', src, '缺少「收起未开播」的样式钩子')
-        self.assertIn('_showIdle = false', src, '默认必须是收起状态')
-        self.assertIn('toggle-idle', src, '缺少展开/收起按钮')
+        self.assertNotIn('hide-idle', src, '已按用户要求取消「收起未开播」')
+        self.assertNotIn('toggle-idle', src, '收起按钮也该一起去掉')
+        # 未开播的卡片要显示「最后开播」而不是空白
+        self.assertIn('last_live_text', src)
 
     def test_index_js_render_keeps_structure(self):
         """卡片是被 JS 每秒重建的：模板字符串漏字段会一秒后变形。"""
@@ -499,8 +624,12 @@ class TestMobileLayoutWiring(WebApiTestBase):
         # 静态渲染 + renderTasks() 各一份
         self.assertEqual(src.count('live-name'), 2,
                          '静态模板与 renderTasks() 都要输出 live-name')
-        self.assertEqual(src.count('status-running'), 1)
+        self.assertEqual(src.count('live-state'), 5,
+                         '静态模板 2 处（基类 + on/off），'
+                         'renderTasks() 3 处（基类 + 三元里两个分支）')
         self.assertIn("esc(t.name)", src, '重渲染必须转义主播名')
+        self.assertIn('last_live_ts', src, '前端兜底排序要按最后开播时间')
+        self.assertIn('last_live_text', src, '未开播卡片要显示最后开播时间')
 
     def test_index_shows_live_count(self):
         src = self._template_src('index.html')
@@ -512,7 +641,6 @@ class TestMobileLayoutWiring(WebApiTestBase):
         self.write_task('DMR-主播甲.yml')
         html = self._page('/tasks/manage')
         self.assertIn('class="rows"', html)
-        self.assertIn('class="row"', html)
         self.assertIn('c-actions', html, '操作要贴在行的右侧，不能独占一行')
         self.assertNotIn('<table', html, '任务管理已改成行式网格')
         self.assertNotIn('white-space:nowrap', html,
@@ -528,12 +656,13 @@ class TestMobileLayoutWiring(WebApiTestBase):
         self.assertNotIn('<table', html)
 
     def test_disabled_task_row_also_wired(self):
-        """停用任务行走同一段模板，也要有状态徽章和操作列。"""
+        """停用任务行走同一段模板，也要有状态标记和操作列。"""
         self.write_task('DMR-主播乙.yml', disabled=True)
         html = self._page('/tasks/manage')
-        self.assertIn('已停用', html)
+        self.assertIn('is-off', html, '停用行要有灰色条纹这个类')
+        self.assertIn('state-dot', html, '状态用圆点表达')
         self.assertIn('c-actions', html)
-        self.assertIn('c-status', html)
+        self.assertIn('启用', html, '停用行的按钮应该是「启用」')
 
     def test_search_filter_targets_rows(self):
         """搜索框按 data-search 过滤 .row —— 结构改了要同步改选择器，
@@ -561,18 +690,48 @@ class TestMobileLayoutWiring(WebApiTestBase):
         css = self._page('/static/style.css')
         for needle, why in (
             ('.live-item', '概况页卡片'),
-            ('.live-list.hide-idle .is-idle', '未开播收起规则'),
+            ('.live-state-on', '在播状态的圆点样式'),
             ('.rows', '行式网格容器'),
             ('.row .c-actions', '手机端操作贴右侧'),
-            ('white-space: nowrap', '徽章/操作不折行'),
+            ('.state-dot', '状态圆点（不再用按钮样的徽章）'),
+            ('white-space: nowrap', '操作不折行'),
             ('overflow-wrap: anywhere', '长文件名不撑破卡片'),
             ('.toolbar', '搜索框与隐藏开关同一行'),
         ):
             self.assertIn(needle, css, f'style.css 缺少：{why}')
 
+    def test_tasks_row_has_no_status_column(self):
+        """状态不再占一列，改用左侧色条 + 名字前圆点。
+
+        原来那列是绿底白字的圆角块，和右边的「停用」按钮视觉重量一样，
+        用户读成「两个按钮错开了」。回归检查：状态列不能再回来。
+        """
+        src = self._template_src('tasks_manage.html')
+        self.assertNotIn('c-status', src, '状态列已移除，改由 .state-dot 表达')
+        self.assertIn('state-dot', src)
+        self.assertIn('is-on', src)
+        self.assertIn('is-off', src)
+
+    def test_actions_and_name_share_one_row(self):
+        """编辑/删除必须和任务名在同一行 —— 这是第二轮的核心诉求。
+
+        桌面靠 grid 三列、手机靠 c-actions 的 grid-row 跨两行居中；
+        两条路径都不能再出现「操作独占一行、左边空一半」。
+
+        ⚠️ 名字列**必须封顶**（18em）而不是 1fr：1fr 会让名字列吃掉
+        全部剩余宽度，房间号被推到屏幕正中、和名字之间出现大片空白。
+        """
+        css = self._page('/static/style.css')
+        self.assertIn('grid-template-columns: minmax(0, 18em) minmax(0, 1fr) auto',
+                      css, '名字列要封顶，中间 1fr 只作弹性留白')
+        self.assertNotIn('minmax(0, 1fr) 9em auto', css,
+                         '旧的「名字列吃满宽度」写法已废弃')
+        self.assertIn('grid-row: 1 / span 2', css,
+                      '手机端操作要跨两行居中，而不是落到第三行')
+
     def test_live_list_wraps_to_columns_on_wide_screen(self):
         """桌面上一张卡片横跨 970px，右边大半是空的。
-        宽屏改多列，展开 46 个未开播时也不用滚十几屏。"""
+        宽屏改多列，49 个任务时不用滚十几屏。"""
         css = self._page('/static/style.css')
         self.assertIn('repeat(auto-fill, minmax(300px, 1fr))', css,
                       '宽屏应把直播卡片排成自适应多列')
@@ -618,31 +777,41 @@ class TestMobileLayoutWiring(WebApiTestBase):
         html = self.client.get('/login').get_data(as_text=True)
         self.assertIn('https://', html.lower())
 
-    # ── 会话：勾了「保持登录」才延长 ──────────────────────────
+    # ── 会话：登录一次就长期有效 ──────────────────────────────
 
-    def test_remember_me_extends_session(self):
-        """复选框不能只是摆设。
+    def test_login_is_permanent_without_checkbox(self):
+        """用户 2026-12-12：只能经 Tailscale 访问，风险极低，
+        「登录过一次就可以几乎永远不用再重新登录」。
 
-        手机切后台常被系统回收 Cookie，30 天有效期能少敲很多次口令；
-        但没勾的时候必须仍然是会话级 —— 否则在公共电脑上勾与不勾没区别，
-        用户以为「没记住」，实际上 Cookie 躺在磁盘上。
+        所以不再有「保持登录」勾选框，登录成功即 permanent。
+        复选框已经移除 —— 留着它就是第二个「看起来能用实际没有」的开关。
         """
         c = self.app.test_client()
-        c.post('/login', data={'username': 'admin',
-                               'password': 'test-pw-123',
-                               'remember': 'yes'})
+        r = c.post('/login', data={'username': 'admin',
+                                   'password': 'test-pw-123'})
+        self.assertEqual(r.status_code, 302)
         with c.session_transaction() as s:
-            self.assertTrue(s.permanent, '勾了「保持登录」会话必须是永久型')
+            self.assertTrue(s.permanent, '登录后必须是永久会话')
+            self.assertTrue(s.get('logged_in'))
 
-        c2 = self.app.test_client()
-        c2.post('/login', data={'username': 'admin',
-                                'password': 'test-pw-123'})
-        with c2.session_transaction() as s:
-            self.assertFalse(s.permanent, '没勾就必须是浏览器会话级')
+    def test_permanent_lifetime_is_very_long(self):
+        """默认 3650 天。配成 31 天（Flask 默认）等于让用户一个月重输一次。"""
+        self.assertGreaterEqual(
+            self.app.config['PERMANENT_SESSION_LIFETIME'].days, 365,
+            '长会话是「登录一次就够了」的前提')
 
-    def test_permanent_lifetime_is_30_days(self):
-        """配置了永久会话却沿用 Flask 默认 31 天/不生效，都是隐性 bug。"""
-        self.assertEqual(self.app.config['PERMANENT_SESSION_LIFETIME'].days, 30)
+    def test_remember_days_configurable(self):
+        """想收紧的人可以在 global.yml 里配 remember_days。"""
+        api = WebApi(_pipe(), host='127.0.0.1', port=5000,
+                     force_login=True, username='admin', password='x',
+                     remember_days=30)
+        app = api.create_app()
+        self.assertEqual(app.config['PERMANENT_SESSION_LIFETIME'].days, 30)
+
+    def test_login_form_has_no_fake_checkbox(self):
+        html = self.client.get('/login').get_data(as_text=True)
+        self.assertNotIn('name="remember"', html,
+                         '长会话已经是默认行为，勾选框是多余的')
 
     def test_secret_key_survives_restart(self):
         """原来每次启动都随机生成密钥 → 一重启全员掉登录。

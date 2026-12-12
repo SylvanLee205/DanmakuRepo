@@ -202,21 +202,8 @@ td.cell-actions a { text-decoration: none; }
     border: 0;
 }
 
-/* 「保持登录」勾选框：不能被上面 .login-card input{width:100%} 拉满 */
-.login-card input[type="checkbox"] {
-    width: auto;
-    margin: 0;
-    accent-color: var(--accent-color);
-}
-.login-card .remember-me {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.9em;
-    color: #a8a8a8;
-    margin: -8px 0 18px;
-    cursor: pointer;
-}
+/* 登录页的说明文字。原来这里还有个「保持登录 30 天」勾选框 ——
+   2026-12-12 按用户要求改成「登录一次就长期有效」，勾选框已移除。 */
 .login-tip {
     color: #7a7a7a;
     font-size: 0.78em;
@@ -228,9 +215,12 @@ td.cell-actions a { text-decoration: none; }
 /* ── 概况页：直播卡片列表（桌面/手机通用） ──────────────────
    原来是 5 列表格，一行要 5 行文字高；40 多个任务翻两屏才能
    确认「现在谁在播」。改成两行式卡片：
-     第一行 = 主播名 + 状态徽章
-     第二行 = 时长 · 平台 · 直播间链接
-   已开播的左边框用主色，未开播用暗色，扫一眼就能分辨。
+     第一行 = 主播名 + 状态
+     第二行 = 已录时长 / 最后开播 · 平台 · 直播间链接
+
+   状态不画成"按钮样"的方块徽章，而是「小圆点 + 文字」：
+   圆点带光晕表示正在录，灰色空心表示没播。左侧色条同步承担
+   这层语义（绿=在录，灰=未播），一列扫下来就知道谁在播。
    ──────────────────────────────────────────────────────── */
 .live-head {
     display: flex;
@@ -256,18 +246,21 @@ td.cell-actions a { text-decoration: none; }
     gap: 8px;
     margin-top: 12px;
 }
-/* 收起的未开播项：display:none 而不是 height:0，
-   这样无障碍树里也一起消失，不会出现"看得见标题点不到"的怪状态 */
-.live-list.hide-idle .is-idle { display: none; }
 
 .live-item {
     background: #232323;
     border: 1px solid var(--border-color);
+    /* 左侧色条是「状态」最快的读法：绿=正在录，灰=未开播 */
     border-left: 3px solid #3a3a3a;
     border-radius: 8px;
     padding: 8px 12px;
 }
-.live-item.is-live { border-left-color: var(--accent-color); }
+.live-item.is-live {
+    border-left-color: #4caf50;
+    /* 正在录的那几张给一点极淡的绿底，扫一眼就能从一列里跳出来。
+       透明度压到 0.06 —— 再浓就会把名字的可读性拖下去。 */
+    background: linear-gradient(90deg, rgba(76, 175, 80, 0.08), #232323 60%);
+}
 
 .live-top {
     display: flex;
@@ -294,16 +287,47 @@ td.cell-actions a { text-decoration: none; }
     font-variant-numeric: tabular-nums;
     color: #c9c9c9;
 }
+.live-ago { color: #7d7d7d; }
 /* 直播间链接贴到卡片右下角。进网格后卡片只有 ~300px 宽，
    这点距离不会显得「离得很远」，反而让所有卡片的链接对齐成一条线。 */
 .live-link { margin-left: auto; white-space: nowrap; }
 .empty { color: #888; }
 
+/* 状态指示：小圆点 + 文字，不用填充色块。
+   为什么不用 .status-badge：那个绿底白字的圆角块和右边的「停用」按钮
+   长得一模一样，一个表示状态、一个表示动作，混在一起很容易误读。 */
+.live-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82em;
+    white-space: nowrap;
+    flex: 0 0 auto;
+}
+.live-state .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+}
+/* 正在录：实心绿点 + 一圈淡光晕（像呼吸灯，但用静态实现） */
+.live-state-on { color: #7ed47f; }
+.live-state-on .dot {
+    background: #4caf50;
+    box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.18);
+}
+/* 未开播：灰色空心点，视觉重量明显轻一档 */
+.live-state-off { color: #7d7d7d; }
+.live-state-off .dot {
+    background: transparent;
+    border: 1px solid #6a6a6a;
+}
+
 /* 宽屏下卡片排成多列。
    桌面上一张卡片横跨 970px，而里面只有「名字 + 时长 + 平台 + 链接」
    四个短字段 —— 右边大半个宽度全是空的（用户原话："右半部分大部分
    空间没用得上"）。auto-fill 让 1280px 屏自动排成 3 列，49 个任务
-   展开时从 49 行降到十几行，一屏能看到更多。
+   从 49 行降到十几行，一屏能看到更多。
    窄屏（手机）保持单列，见下方媒体查询。 */
 @media (min-width: 860px) {
     .live-list {
@@ -312,21 +336,6 @@ td.cell-actions a { text-decoration: none; }
         gap: 10px;
     }
 }
-
-/* 「显示未开播」按钮：整宽但弱化，不当主操作 */
-.toggle-idle {
-    display: block;
-    width: 100%;
-    margin-top: 12px;
-    padding: 10px;
-    background: #2a2a2a;
-    color: #b0b0b0;
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    font-weight: normal;
-    font-size: 0.9em;
-}
-.toggle-idle:hover { background: #333; opacity: 1; }
 
 /* ── 列表页通用：卡头 / 提示 / 搜索框 ──────────────────────── */
 .card-head {
@@ -365,11 +374,17 @@ td.cell-actions a { text-decoration: none; }
 
 /* ── 任务管理 / 配置管理：行式网格 ──────────────────────────
    不用 <table> 的原因：表格在窄屏只能整张压窄或横向滚动，
-   改不成卡片；div + grid 一套模板就能桌面 4 列、手机 2 列切换。
-   桌面：名字 | 房间号 | 状态 | 操作（右对齐单行）
-   手机：左侧竖排「名字 / 房间号」，右侧竖排「状态 / 操作」
-        —— 两行高的卡片，操作贴着右边，不再单独占一行、
-        左边空一大半。
+   改不成卡片；div + grid 一套模板就能桌面多列、手机 2 列切换。
+
+   桌面（任务管理）：名字 | 房间号 | 操作
+   桌面（配置文件）：名字 | 文件名 | 操作
+   手机：左侧「名字 / 房间号」，右侧居中「操作」——
+        两行高的卡片，操作贴着右边，不再单独占一行、左边空一大半。
+
+   ⚠️ 状态不再单独占一列。原来那一列是绿底白字的圆角块，
+   和右边的「停用」按钮长得一样、又各自占一行，看着像两个按钮错开了。
+   现在状态用「左侧色条 + 名字前的小圆点」表达（见 .state-dot），
+   右侧三个动作永远在同一行同一基线上。
    ──────────────────────────────────────────────────────── */
 .rows {
     display: flex;
@@ -378,25 +393,38 @@ td.cell-actions a { text-decoration: none; }
 }
 .row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 9em 6.5em auto;
+    /* 任务管理 / 配置文件管理都是三列：名字 | 房间号(文件名) | 操作。
+       名字列封顶：不封顶的话它会吃掉所有剩余宽度，房间号被推到屏幕正中、
+       和名字隔一大片空白（桌面截图里很明显）。
+       中间 1fr 只作弹性留白，把三个动作稳稳压到最右边缘；
+       每行独立 grid 但 1fr 都吸干剩余空间，所以按钮右边缘仍然对齐。 */
+    grid-template-columns: minmax(0, 18em) minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
-    padding: 10px 12px;
+    padding: 10px 12px 10px 10px;
     border-bottom: 1px solid var(--border-color);
+    /* 左侧色条：和实际状态一一对应，一列扫下来就知道哪些是活的 */
+    border-left: 3px solid transparent;
 }
 .row:last-child { border-bottom: none; }
+.row.is-on { border-left-color: #4caf50; }
+.row.is-off { border-left-color: #3a3a3a; }
+.row.is-off .c-name { color: #9a9a9a; }
+
 .row-head {
     font-size: 0.85em;
     color: var(--secondary-color);
     padding-top: 6px;
     padding-bottom: 6px;
+    border-left-color: transparent;
 }
 .row-empty { display: block; color: #888; }
-/* 三列版（配置文件管理）：任务名 | 文件名 | 操作 */
-.row-3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) auto; }
+/* row-3 保留为同一套三列模板的别名：配置文件管理页沿用这个类名，
+   不必为了改列数再动模板。 */
+.row-3 { grid-template-columns: minmax(0, 16em) minmax(0, 1fr) auto; }
 .c-file { font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
-.c-name { min-width: 0; overflow-wrap: anywhere; }
-.c-warn { display: block; font-size: 0.78em; color: #ff6b6b; margin-top: 3px; }
+.c-name { min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.c-warn { display: block; font-size: 0.78em; color: #ff6b6b; margin-top: 3px; width: 100%; }
 .c-warn br + * { color: #c96; }
 .c-rid { font-size: 0.9em; min-width: 0; overflow-wrap: anywhere; }
 .c-urlnote { font-size: 0.8em; color: #888; }
@@ -410,6 +438,33 @@ td.cell-actions a { text-decoration: none; }
 }
 .c-actions a { text-decoration: none; }
 .c-actions .danger { color: #ff6b6b; }
+
+/* 状态圆点：状态是「信息」，不该长得像「按钮」。
+   实心绿 = 启用中，空心灰 = 已停用。 */
+.state-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+    background: #4caf50;
+    box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.15);
+}
+.is-off .state-dot,
+.state-dot.is-off {
+    background: transparent;
+    border: 1px solid #6a6a6a;
+    box-shadow: none;
+}
+.legend {
+    margin: 14px 0 0;
+    font-size: 0.8em;
+    color: #7d7d7d;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.legend .state-dot + * { margin-right: 10px; }
 
 /* ── 移动端适配 ────────────────────────────────────────────
    这个 WebUI 的主要使用场景是「手机在外面加主播」，所以
@@ -552,11 +607,10 @@ td.cell-actions a { text-decoration: none; }
     button.mini, td.cell-actions button { width: auto; padding: 5px 14px; }
 
     /* ── 行式网格：手机改成「左信息 / 右操作」两列 ──────────────
-       桌面是 4 列（名字 房间号 状态 操作）。手机上 375px 装不下，
-       而且「操作」独占一行会让卡片左侧空一大半（用户原话：
-       "编辑所在那一行，左半部分很大一部分空位"）。
-       改成两列：左边竖排「名字 + 房间号」，右边竖排「状态 + 操作」，
+       桌面上「名字 | 房间号 | 操作」已经够用；手机上 375px 装不下。
+       改成两列：左边竖排「名字 + 房间号」，右边居中放动作，
        整张卡片两行高，操作贴着右边，左右都没有浪费。
+       状态不占格子了（见 .state-dot），所以右边只有一行。
        ──────────────────────────────────────────────────── */
     .row.row-head { display: none; }          /* 表头在卡片布局下没有意义 */
 
@@ -567,30 +621,29 @@ td.cell-actions a { text-decoration: none; }
         padding: 10px 12px;
         background: #232323;
         border: 1px solid var(--border-color);
-        border-left: 3px solid var(--accent-color);
+        border-left: 3px solid transparent;
         border-radius: 8px;
         margin-bottom: 8px;
-        border-bottom: 1px solid var(--border-color);
     }
+    /* 卡片样式下 border 会被上面那条覆盖成统一色，这里把左侧色条补回来 */
+    .row.is-on { border-left-color: #4caf50; }
+    .row.is-off { border-left-color: #3a3a3a; }
     .row:last-child { margin-bottom: 0; }
 
     /* 左列：名字在上、房间号在下 */
     .row .c-name { grid-column: 1; grid-row: 1; font-weight: 600; }
     .row .c-rid,
     .row .c-file { grid-column: 1; grid-row: 2; font-size: 0.85em; color: #8a8a8a; }
-    /* 右列：状态在上、操作在下，统一靠右 */
-    .row .c-status {
-        grid-column: 2; grid-row: 1;
-        display: flex; justify-content: flex-end;
-    }
+    /* 操作列：整行高度居中贴右，不再被状态挤到第二行 */
     .row .c-actions {
-        grid-column: 2; grid-row: 2;
+        grid-column: 2;
+        grid-row: 1 / span 2;
+        align-self: center;
         gap: 4px 14px;
         flex-wrap: wrap;
     }
 
-    /* 三列版（配置文件管理）在手机上同样是两列：
-       左边「任务名 + 文件名」，右边只有操作（没有状态） */
+    /* 三列版（配置文件管理）在手机上同样是两列 */
     .row.row-3 .c-file { grid-column: 1; grid-row: 2; }
     .row.row-3 .c-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 

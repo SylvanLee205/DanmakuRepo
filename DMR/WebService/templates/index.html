@@ -1,40 +1,48 @@
 {% extends "base.html" %}
 
-{# 概况页：只关心「现在谁在播」。
-   47 个任务里通常只有 2~3 个在录，所以 ——
-     1. 正在录的排前面（后端已排序，见 sort_recording_tasks）
-     2. 未开播的默认收起，点按钮展开
-     3. 每张卡片两行：名字 + 状态 / 时长 + 平台 + 直播间
-   原来用 5 列表格，手机上每行要 5 行高、还得翻好几屏。 #}
+{# 概况页：一眼看出「现在谁在播」，同时能看出「最近谁刚播过」。
+
+   2026-12-12 用户明确不再要「收起未开播」：
+     「不用把未开播的收起来，只要把正在播的顺序排在前面就可以了」
+   所以现在**全部展示**，靠顺序和信息密度解决可读性：
+     1. 正在录制的排最前（后端 sort_recording_tasks）
+     2. 其余按「最后开播时间」倒序 —— 刚播过的在前，很久没播的沉到最后
+     3. 每张卡片两行：名字 + 状态 / 已录时长·平台·最后开播·直播间
+
+   左侧色条也承担状态语义：绿色 = 正在录制，灰色 = 未开播。
+   这样不用细看徽章，扫一列左边缘就能知道谁在播。 #}
 
 {% block content %}
-{% set idle_count = recording_tasks | rejectattr('status', 'equalto', 1) | list | length %}
+{% set live_count = recording_tasks | selectattr('status', 'equalto', 1) | list | length %}
 <div class="card">
     <h2 class="live-head">
-        正在录制
-        <span class="count-pill" id="live-count">{{ recording_tasks|length - idle_count }} / {{ recording_tasks|length }}</span>
+        直播概况
+        <span class="count-pill" id="live-count">{{ live_count }} / {{ recording_tasks|length }} 在播</span>
     </h2>
 
-    <div id="recording-tasks" class="live-list hide-idle">
+    <div id="recording-tasks" class="live-list">
         {% for task in recording_tasks %}
         <div class="live-item {{ 'is-live' if task.status == 1 else 'is-idle' }}">
             <div class="live-top">
                 <span class="live-name">{{ task.name }}</span>
-                <span class="status-badge status-{{ 'running' if task.status == 1 else 'stopped' }}">{{ '录制中' if task.status == 1 else '未开播' }}</span>
+                <span class="live-state live-state-{{ 'on' if task.status == 1 else 'off' }}">
+                    <i class="dot"></i>{{ '录制中' if task.status == 1 else '未开播' }}
+                </span>
             </div>
             <div class="live-bot">
+                {% if task.status == 1 %}
                 <span class="live-dur">{{ task.duration }}</span>
+                {% else %}
+                <span class="live-ago">{{ task.last_live_text or '还没有开播记录' }}</span>
+                {% endif %}
                 <span class="live-plat">{{ task.platform }}</span>
                 <a class="live-link" href="{{ task.url }}" target="_blank" rel="noopener">直播间↗</a>
             </div>
         </div>
         {% else %}
-        <p class="empty">当前没有正在录制的任务。</p>
+        <p class="empty">当前没有任何任务。</p>
         {% endfor %}
     </div>
-
-    <button type="button" class="toggle-idle" id="toggle-idle"
-            {% if not idle_count %}hidden{% endif %}>显示未开播（{{ idle_count }}）</button>
 </div>
 
 <script>
@@ -42,25 +50,10 @@
     // 会一直跑，既耗电又白白让服务器算 JSON（这个页面是给手机看的）。
     var _timer = null;
 
-    // 未开播是否展开。默认收起 —— 47 个任务里通常只有 2~3 个在播，
-    // 全列出来就得一直往下翻才看得见正在播的那几个。
-    var _showIdle = false;
-
     function esc(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
             return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
         });
-    }
-
-    function updateToggle(idleCount) {
-        var btn = document.getElementById('toggle-idle');
-        if (!btn) return;
-        if (idleCount > 0) {
-            btn.hidden = false;
-            btn.textContent = (_showIdle ? '收起未开播（' : '显示未开播（') + idleCount + '）';
-        } else {
-            btn.hidden = true;
-        }
     }
 
     function renderTasks(tasks) {
@@ -68,23 +61,22 @@
         // /api/tasks 是共用接口，万一别处调换了顺序，概况页也不被带偏。
         var sorted = tasks.slice().sort(function (a, b) {
             if ((b.status === 1) !== (a.status === 1)) return b.status === 1 ? 1 : -1;
+            var ta = a.last_live_ts || 0, tb = b.last_live_ts || 0;
+            if (ta !== tb) return tb - ta;          // 最近开播的在前
             return String(a.name).localeCompare(String(b.name), 'zh-CN');
         });
 
         var box = document.getElementById('recording-tasks');
-        var idle = sorted.filter(function (t) { return t.status !== 1; });
-
         var countEl = document.getElementById('live-count');
-        if (countEl) countEl.textContent = (sorted.length - idle.length) + ' / ' + sorted.length;
-        updateToggle(idle.length);
-
-        if (!sorted.length) {
-            box.innerHTML = '<p class="empty">当前没有正在录制的任务。</p>';
-            box.classList.remove('hide-idle');
-            return;
+        if (countEl) {
+            var on = sorted.filter(function (t) { return t.status === 1; }).length;
+            countEl.textContent = on + ' / ' + sorted.length + ' 在播';
         }
 
-        box.classList.toggle('hide-idle', !_showIdle);
+        if (!sorted.length) {
+            box.innerHTML = '<p class="empty">当前没有任何任务。</p>';
+            return;
+        }
 
         var html = '';
         sorted.forEach(function (t) {
@@ -92,11 +84,14 @@
             html += '<div class="live-item ' + (running ? 'is-live' : 'is-idle') + '">'
                  +    '<div class="live-top">'
                  +      '<span class="live-name">' + esc(t.name) + '</span>'
-                 +      '<span class="status-badge ' + (running ? 'status-running' : 'status-stopped') + '">'
-                 +        (running ? '录制中' : '未开播') + '</span>'
+                 +      '<span class="live-state ' + (running ? 'live-state-on' : 'live-state-off') + '">'
+                 +        '<i class="dot"></i>' + (running ? '录制中' : '未开播')
+                 +      '</span>'
                  +    '</div>'
                  +    '<div class="live-bot">'
-                 +      '<span class="live-dur">' + esc(t.duration) + '</span>'
+                 +      (running
+                            ? '<span class="live-dur">' + esc(t.duration) + '</span>'
+                            : '<span class="live-ago">' + esc(t.last_live_text || '还没有开播记录') + '</span>')
                  +      '<span class="live-plat">' + esc(t.platform) + '</span>'
                  +      '<a class="live-link" href="' + esc(t.url) + '" target="_blank" rel="noopener">直播间↗</a>'
                  +    '</div>'
@@ -121,17 +116,6 @@
 
     function stopPolling() {
         if (_timer) { clearInterval(_timer); _timer = null; }
-    }
-
-    var toggleBtn = document.getElementById('toggle-idle');
-    if (toggleBtn) {
-        toggleBtn.addEventListener('click', function () {
-            _showIdle = !_showIdle;
-            // 立刻生效，不用等下一次轮询（最多 1 秒）
-            var box = document.getElementById('recording-tasks');
-            box.classList.toggle('hide-idle', !_showIdle);
-            updateToggle(box.querySelectorAll('.live-item.is-idle').length);
-        });
     }
 
     document.addEventListener('visibilitychange', function () {
