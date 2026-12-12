@@ -23,10 +23,15 @@
       1) MagicDNS 已启用
       2) HTTPS Certificates → Enable HTTPS
          （会提示机器名会进公开的 Certificate Transparency 日志）
+    https://login.tailscale.com/admin/settings/features
+      3) Tailscale Serve → 打开
+         （2026-12 实测：只开证书不开 Serve 的话，`tailscale serve --bg 5000`
+          只会回一句 `Serve is not enabled on your tailnet` 并退出码 0 ——
+          不报错、也不生效，最容易误以为已经配好了。）
 
-不用这个也能用 WebUI：登录页有「保持登录 30 天」，配合持久化的
-会话密钥，手机上基本只需输一次口令。HTTPS 只是让它更进一步 ——
-可以完全交给钥匙串。
+不用这个也能用 WebUI：会话默认 3650 天有效且密钥持久化在
+`.temp/webui_secret.key`，手机上基本只需输一次口令。
+HTTPS 只是让它更进一步 —— 可以完全交给钥匙串。
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ import subprocess
 import sys
 
 ADMIN_DNS = 'https://login.tailscale.com/admin/dns'
+ADMIN_FEATURES = 'https://login.tailscale.com/admin/settings/features'
 
 # tailscale.exe 在 Windows 上的常见安装位置
 _WIN_CANDIDATES = (
@@ -73,6 +79,28 @@ def _status(exe: str) -> dict | None:
         return None
 
 
+def _serve_enabled(exe: str) -> bool | None:
+    """``tailscale serve`` 是否已在本 tailnet 启用。
+
+    为什么要单独探这一项（2026-12-12 实测踩到）：
+    tailnet 只开了证书、没开 Serve 时，``tailscale serve --bg 5000``
+    会打印 `Serve is not enabled on your tailnet` 但**退出码是 0**。
+    只看退出码会误判成成功 —— 必须真的读一下输出。
+
+    返回 None 表示探不出来（老版本没有这个子命令），此时按「未知」处理，
+    不去拦后面的 serve 命令。
+    """
+    try:
+        r = subprocess.run([exe, 'serve', 'status', '--json'],
+                           capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (r.stdout + r.stderr).decode('utf-8', 'replace')
+    if 'not enabled on your tailnet' in out:
+        return False
+    return True
+
+
 def _port_of(config_path: str) -> int:
     """从 global.yml 里读 WebUI 端口，读不到就用 5000。"""
     try:
@@ -105,8 +133,8 @@ def main() -> int:
         print('  ✗ 没找到 tailscale 命令。')
         print('    HTTPS 路线只对 Tailscale 内网访问有意义，跳过即可。')
         print()
-        print('  替代方案：登录页勾「保持登录 30 天」，')
-        print('  配合已持久化的会话密钥，手机上基本只需输一次口令。')
+        print('  替代方案：会话默认 3650 天有效 + 密钥已持久化，')
+        print('  手机上基本只需输一次口令。')
         return 1
 
     st = _status(exe)
@@ -131,22 +159,34 @@ def main() -> int:
         print('      3) HTTPS Certificates → Enable HTTPS')
         print('      4) 回来重跑本脚本')
         print()
-        print('    不启用也完全能用：登录页勾「保持登录 30 天」即可。')
+        print('    不启用也完全能用：会话默认 3650 天有效（密钥已持久化，')
+        print('    重启不掉登录），手机上基本只需输一次口令。')
         return 2
     print(f'  证书域   : {", ".join(cert_domains)}')
+    print(f'  预期地址 : https://{dns_name}')
 
-    url = f'https://{dns_name}'
-    print(f'  预期地址 : {url}')
+    serve_on = _serve_enabled(exe)
+    if serve_on is False:
+        print()
+        print('  ✗ tailnet 已开证书，但 **Tailscale Serve 没开**。')
+        print('    此时 `tailscale serve --bg` 只会打印一句「not enabled」')
+        print('    然后退出码 0 —— 不报错也不生效，最容易误判。')
+        print(f'    去 {ADMIN_FEATURES} 打开 Tailscale Serve，再重跑本脚本。')
+        return 3
+    if serve_on is None:
+        print('  ? 无法确认 Serve 是否已启用（可能是老版本 tailscale），')
+        print('    下面直接尝试 serve，失败会如实报出来。')
 
     if not args.serve:
         print()
-        print('  证书功能已启用。执行下面这条即可把 WebUI 暴露成 HTTPS：')
+        print('  条件齐全。执行下面这条即可把 WebUI 暴露成 HTTPS：')
         print(f'    tailscale serve --bg {port}')
         print('  （加 --serve 重跑本脚本，我来执行）')
         return 0
 
-    # --serve：反代本机端口。--bg 让它脱离当前终端常驻，机器重启后
-    # 由 tailscaled 自己恢复，不需要额外做开机任务。
+    # --bg：反代本机端口并常驻。机器重启后由 tailscaled 自己恢复，
+    # 不需要额外做开机任务；证书也由 tailscaled 自动向 Let's Encrypt 续期
+    # （90 天有效期，用户不用管）。
     try:
         r = subprocess.run([exe, 'serve', '--bg', str(port)],
                            capture_output=True, timeout=60)
@@ -154,16 +194,26 @@ def main() -> int:
         print(f'  ✗ 执行 tailscale serve 失败：{e}')
         return 1
     out = (r.stdout + r.stderr).decode('utf-8', 'replace').strip()
+
+    # ⚠️ 不能只看 returncode：未启用 Serve 时它也是 0。必须读输出。
+    if r.returncode != 0 or 'not enabled' in out or 'error' in out.lower():
+        print()
+        print('  ✗ serve 没有生效：')
+        print('    ' + out.replace('\n', '\n    '))
+        if 'not enabled' in out:
+            print(f'    去 {ADMIN_FEATURES} 打开 Tailscale Serve。')
+        return 1
+
     if out:
         print()
         print('  ' + out.replace('\n', '\n  '))
-    if r.returncode != 0:
-        return 1
 
     print()
-    print(f'  ✅ 已配置。用手机访问：{url}')
+    print(f'  ✅ 已配置。用手机访问：https://{dns_name}')
     print('     iPhone 上打开该地址登录一次，系统会问「是否存储密码」，')
     print('     之后就能用钥匙串自动填充了。')
+    print()
+    print('  想撤销：tailscale serve reset')
     return 0
 
 
