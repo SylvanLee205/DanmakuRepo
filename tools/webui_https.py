@@ -79,26 +79,33 @@ def _status(exe: str) -> dict | None:
         return None
 
 
-def _serve_enabled(exe: str) -> bool | None:
-    """``tailscale serve`` 是否已在本 tailnet 启用。
+def _serve_state(exe: str):
+    """返回 ``(是否启用, 是否已配好反代, 是否有公网 Funnel)``。
 
-    为什么要单独探这一项（2026-12-12 实测踩到）：
-    tailnet 只开了证书、没开 Serve 时，``tailscale serve --bg 5000``
-    会打印 `Serve is not enabled on your tailnet` 但**退出码是 0**。
-    只看退出码会误判成成功 —— 必须真的读一下输出。
+    为什么要单独探这一项（2026-12-12 实测踩到两次）：
+      * tailnet 只开了证书、没开 Serve 时，``tailscale serve --bg 5000``
+        会打印 `Serve is not enabled on your tailnet` 但**退出码是 0** ——
+        只看退出码会误判成成功；
+      * 反代可能早就配好了，重复执行会覆盖（无害但会让人以为"刚做"）。
 
-    返回 None 表示探不出来（老版本没有这个子命令），此时按「未知」处理，
-    不去拦后面的 serve 命令。
+    第三个返回值是安全相关的：``tailscale funnel`` 会把服务**公开到互联网**
+    （任何人都能访问），而 ``tailscale serve`` 只在 tailnet 内。两者用同一条
+    443 端口、同一份配置，输出里靠 ``(tailnet only)`` / ``(Funnel on)``
+    区分 —— 必须把这个区别指出来，不能让用户以为自己只是开了内网。
+
+    第一位返回 None 表示探不出来（老版本没有这个子命令），按「未知」处理。
     """
     try:
-        r = subprocess.run([exe, 'serve', 'status', '--json'],
+        r = subprocess.run([exe, 'serve', 'status'],
                            capture_output=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
-        return None
+        return (None, False, False)
     out = (r.stdout + r.stderr).decode('utf-8', 'replace')
     if 'not enabled on your tailnet' in out:
-        return False
-    return True
+        return (False, False, False)
+    configured = 'proxy' in out or '|--' in out
+    funnel = 'Funnel on' in out or 'funnel on' in out.lower()
+    return (True, configured, funnel)
 
 
 def _port_of(config_path: str) -> int:
@@ -165,7 +172,7 @@ def main() -> int:
     print(f'  证书域   : {", ".join(cert_domains)}')
     print(f'  预期地址 : https://{dns_name}')
 
-    serve_on = _serve_enabled(exe)
+    serve_on, configured, funnel_on = _serve_state(exe)
     if serve_on is False:
         print()
         print('  ✗ tailnet 已开证书，但 **Tailscale Serve 没开**。')
@@ -176,6 +183,22 @@ def main() -> int:
     if serve_on is None:
         print('  ? 无法确认 Serve 是否已启用（可能是老版本 tailscale），')
         print('    下面直接尝试 serve，失败会如实报出来。')
+
+    if funnel_on:
+        # Funnel = 公开到互联网。这台机器上跑的是录播归档 + 配置管理，
+        # 绝不能出现在公网，先把这条警告摆到最前面。
+        print()
+        print('  ⚠️⚠️  检测到 **Funnel 已开**：这条地址对**整个互联网**开放，')
+        print('        不只是你的 tailnet。录播机和配置管理页不该这样暴露。')
+        print('        关掉它： tailscale funnel --https=443 off')
+        print('        （关完 serve 仍在，内网 HTTPS 不受影响。）')
+
+    if configured:
+        print()
+        print('  反代已经配好，无需重复执行：')
+        print(f'    https://{dns_name}  →  http://127.0.0.1:{port}')
+        print('  想撤销：tailscale serve reset')
+        return 0
 
     if not args.serve:
         print()
@@ -208,8 +231,16 @@ def main() -> int:
         print()
         print('  ' + out.replace('\n', '\n  '))
 
+    # serve 之后还要确认没被 Funnel 顶到公网
+    _, _, funnel_after = _serve_state(exe)
+    if funnel_after:
+        print()
+        print('  ⚠️  这条地址同时被 Funnel 暴露到公网了。')
+        print('     关掉： tailscale funnel --https=443 off')
+        print('     （serve 仍在，内网 HTTPS 不受影响。）')
+
     print()
-    print(f'  ✅ 已配置。用手机访问：https://{dns_name}')
+    print(f'  ✅ 已配置（仅 tailnet 内）。用手机访问：https://{dns_name}')
     print('     iPhone 上打开该地址登录一次，系统会问「是否存储密码」，')
     print('     之后就能用钥匙串自动填充了。')
     print()

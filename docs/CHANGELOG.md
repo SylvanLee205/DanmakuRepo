@@ -8,6 +8,83 @@
 
 ---
 
+## 新增：WebUI 有了 HTTPS 地址（2026-12-12 深夜）
+
+手机上的 `http://100.x.x.x:5000` 老是顶一条「不安全」，iOS 也因此不给
+钥匙串自动填充。现在多了一条正式地址：
+
+```
+https://win-e462mto1sb0.tail506a91.ts.net
+```
+
+证书由 Tailscale 用 Let's Encrypt 免费签发（`Let's Encrypt YE1`，
+2027-03-12 到期，`tailscale serve` 模式下由 tailscaled 自动续期，不用管）。
+**不用买证书、不用配 nginx、不用开 80 端口**。
+
+### 一、澄清一个误解：这不是「安全加固」
+
+Tailscale 本身是 WireGuard，链路早就是端到端加密的 —— 浏览器那条「不安全」
+提示是因为它只认 TLS 证书，看不到 WireGuard 的加密层。所以开 HTTPS 的收益是：
+
+| 收益 | 说明 |
+|---|---|
+| 消掉浏览器警告 | 手机不再每天顶一条「此网站不安全」 |
+| iOS 钥匙串生效 | Safari 只在 HTTPS 站点提供自动填充 |
+| 端口从 URL 里消失 | 不用再记 `:5000` |
+
+**它换来的是「看起来正常」，不是「更难被攻破」**。真正的门一直是
+Tailscale 的登录态 + WebUI 的强口令。
+
+### 二、Funnel ≠ Serve，这是最容易踩错的一步
+
+控制台引导时会把 **Funnel** 一起勾上（默认勾选），但两者完全不是一回事：
+
+| | 谁能访问 | 用途 |
+|---|---|---|
+| `tailscale serve` | **只有你自己的 tailnet** | 内网服务加 HTTPS |
+| `tailscale funnel` | **整个互联网** | 对外发布网站 |
+
+录播机和配置管理页绝不该出现在公网。这次实测确认当前是
+`(tailnet only)`、serve 配置里也没有 `AllowFunnel` —— 即 **Funnel 没有生效**，
+留在 tailnet 内。若哪天误开，`tools/webui_https.py` 会在体检输出里直接报警，
+并给出 `tailscale funnel --https=443 off`。
+
+### 三、关于那个域名「删不掉」的提示
+
+`win-e462mto1sb0.tail506a91.ts.net` 这个 tailnet 域名一旦被用于签发证书，
+名字会进 **Certificate Transparency 公开日志**（所有 HTTPS 证书都这样，
+不是 Tailscale 的特殊行为）。控制台提示「不能删除」说的是：
+
+- tailnet 名字由 Tailscale 生成，**本身不能改**（就是为了不暴露你的
+  组织名/邮箱/GitHub 用户名）；
+- 只有真正跑过 `tailscale cert` / `serve` 的机器，它的机器名才会被登记。
+
+风险可以忽略：这台机器叫 `win-e462mto1sb0`（默认随机名），不含任何个人信息；
+公开日志里只有「这个域名有一张证书」，不含内网 IP、端口、内容。
+**真正需要做的是不要给机器起 `张三家-录播机` 这种名字**再签证书。
+
+### 四、稳定性
+
+- `tailscale serve --bg` 的配置存在 `C:/ProgramData/Tailscale/server-state.conf`，
+  由 **Tailscale 服务**（`Automatic` 开机自启）恢复，不依赖 DMR 进程；
+- DMR 重启 → 不影响 HTTPS（反代打的是 `127.0.0.1:5000`，DMR 起来就通）；
+- 证书 90 天一轮，serve 模式自动续，不用做计划任务。
+
+实测：`https://…/login`、`/`、`/tasks`、`/tasks/manage`、`/config`、`/add`
+六个页面全部 200，`/api/tasks` 返回 49 个任务，Cookie 有效期到 2036 年。
+
+### 五、脚本同步升级
+
+`tools/webui_https.py` 这轮补了两处（都是实机踩出来的）：
+
+- **不看退出码，看输出**：Serve 未启用时 `tailscale serve --bg` 打印
+  `Serve is not enabled on your tailnet` 却返回 **0**，只看 returncode
+  会误判成成功；
+- **识别 Funnel**：输出里 `(tailnet only)` 和 `(Funnel on)` 是同一份配置的
+  两种状态，现在会把「已暴露到公网」单独报出来并给出关闭命令。
+
+---
+
 ## 改进：全部展示靠排序 / 状态不再像按钮 / 登录一次长期有效（2026-12-12 上午）
 
 凌晨那版改完之后用户又看了一遍（手机截图），提出三条：

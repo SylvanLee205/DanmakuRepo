@@ -76,8 +76,38 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 - `enabled_plugins` = `['cleaner', 'downloader', 'render', 'uploader', 'webservice']`
   —— 顺序=启动顺序，cleaner 必须在前（纯消费者），downloader 在 render 前、uploader 在 render 后
 - **WebUI 已启用**：`0.0.0.0:5000`，强口令（见 `configs/global.yml`，不入库）。
-  手机经 Tailscale 访问 `http://<本机 Tailscale IP>:5000`
+  手机首选 **`https://win-e462mto1sb0.tail506a91.ts.net`**（Tailscale serve 反代，
+  Let's Encrypt 证书自动续期，仅 tailnet 内可达）；
+  `http://<本机 Tailscale IP>:5000` 仍可用，但会顶「不安全」提示
+  且 iOS 不给钥匙串填充
 - 会话密钥持久化在 `.temp/webui_secret.key`（已 ignore）；重启不再掉登录
+
+### 2026-12-12 深夜：WebUI 接上 Tailscale HTTPS
+
+手机上的 `http://100.x:5000` 顶「不安全」提示、iOS 不给钥匙串填充。
+现在多一条 `https://win-e462mto1sb0.tail506a91.ts.net`（Let's Encrypt 免费证书，
+serve 模式自动续期）。**四条必须记住的：**
+
+1. **HTTPS 不是安全加固**。Tailscale 本来就是 WireGuard 端到端加密，
+   浏览器那条警告只是因为它不认 WireGuard。开 HTTPS 的收益是
+   「消掉警告 + 钥匙串可用 + URL 里没端口」，攻击面基本没变 ——
+   真正的门始终是 tailnet 登录态 + WebUI 强口令。
+2. **Funnel ≠ Serve**。控制台引导会把 Funnel 一起勾上（默认勾选），
+   但 `serve` 只在 tailnet 内、`funnel` 是**公开到整个互联网**。
+   录播机绝不能走 Funnel。`tools/webui_https.py` 现在会检测并报警。
+3. **`tailscale serve --bg` 在 Serve 未启用时退出码是 0**，只打印一句
+   `Serve is not enabled on your tailnet`。只看 returncode 必然误判 ——
+   判断外部命令成败要读输出，不能只看状态码（这条在项目里已经踩过第二次）。
+4. **证书会把机器名写进 Certificate Transparency 公开日志**。域名删不掉
+   就是因为 tailnet 名字由 Tailscale 生成（防止暴露组织名）。
+   所以**机器名不要起真名/公司名**再签证书；`win-e462mto1sb0` 是默认随机名，
+   安全。
+
+配置存放：`C://ProgramData//Tailscale//server-state.conf`，由 Tailscale 服务
+（Automatic 开机自启）恢复，**不依赖 DMR 进程** —— DMR 重启不影响 HTTPS。
+回滚：`tailscale serve reset`。
+
+---
 
 ### 2026-12-12 上午：全量展示靠排序 + 状态不再像按钮 + 登录长期有效
 
