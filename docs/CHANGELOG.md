@@ -8,6 +8,70 @@
 
 ---
 
+## 修复：「手机打不开」的真因与路由器侧 Tailscale 体检（2026-12-13 凌晨）
+
+HTTPS 配好之后手机上打不开，去掉 `https://` 就好了。这不是证书问题，
+也不是 Tailscale 的问题，**是把明文端口套了 TLS**：
+
+| 地址 | 结果 | 原因 |
+|---|---|---|
+| `https://100.x.x.x:5000` | 000（握手失败） | **5000 是明文 HTTP 端口**，服务端不说 TLS |
+| `http://100.x.x.x:5000` | 200 | 正常 |
+| `https://100.x.x.x/`（裸 IP，443） | 000 | 443 反代靠 **SNI** 选证书，IP 无 SNI |
+| `https://win-e462mto1sb0.tail506a91.ts.net/` | 302→登录页 | 正常 |
+
+**记法**：加了 HTTPS 的反代走 **443**，且**只能用域名**；
+`5000` 永远是明文，要么写 `http://…:5000`，要么走 443 的域名。
+
+### 路由器侧体检（ImmortalWrt 25.12.2）
+
+| 项 | 实测值 | 结论 |
+|---|---|---|
+| 版本 | `1.104.1-r1` → **`1.106.4-r1`**（本次升级） | `BackendState: Running`，`Health: []` |
+| `advertise_routes` | `192.168.10.0/24` | ✅ 正确 |
+| `accept_routes` | `1` | ✅ |
+| `exit_node_allow_lan_access` | `0` | ✅ 内网不出网，安全 |
+| `disable_magic_dns` | **`1`（关）** | ⚠️ 这就是 MagicDNS 在 LAN 上不生效的根因 |
+| 防火墙 | 独立 `tailscale` zone，`input=ACCEPT` | ✅ |
+
+**MagicDNS 为什么「好像没开」——因为你确实关了它。**
+`disable_magic_dns=1` + `CorpDNS=false`，`netstat` 里 `100.100.100.100:53`
+**根本没有监听**。所以不能把 `.ts.net` 的解析指到 `100.100.100.100`，
+那是个黑洞。
+
+### 那 LAN 客户端怎么解析 tailnet 域名
+
+路由器的 dnsmasq 上游是 `127.0.0.1#5053`（`https-dns-proxy` → 阿里 DoH）
+且 `noresolv=1`，**公共 DoH 不认识 `.ts.net`**（实测 223.5.5.5 TIMEOUT、
+119.29.29.29 SERVFAIL、1.1.1.1 TIMEOUT、8.8.8.8 SERVFAIL）。
+
+解法是给 dnsmasq 加一条静态解析（`/etc/config/dhcp`，已备份 `.bak-20261213`）：
+
+```sh
+uci add_list dhcp.@dnsmasq[0].address='/win-e462mto1sb0.tail506a91.ts.net/100.x.x.x'
+uci commit dhcp && /etc/init.d/dnsmasq reload
+```
+
+验证：`nslookup win-e462mto1sb0.tail506a91.ts.net 192.168.10.1` → 本机的 `100.x.x.x`。
+**注意这只是单条记录**，其他 tailnet 主机名仍然解析不了；
+要整体支持得开 MagicDNS，但会改变整个 LAN 的 DNS 行为，暂时不动。
+
+### 手机并没有走子网路由
+
+手机上的 Loon 自带 Tailscale 客户端（`loon-ios-0e5c23`，`100.119.228.13`），
+**它自己就是 tailnet 里的一个节点**，走 IPv6 P2P 直连。
+所以它根本不经过路由器的子网路由，也就不依赖路由器的 DNS —— 这也是
+「路由器 MagicDNS 没开但手机照样能连」的原因。
+
+### 升级过程的一个坑
+
+`apk add --upgrade tailscale` 花了约 **4 分 45 秒**（`OK: 61.8 MiB in 235 packages`），
+期间 `tailscale` CLI 已是新版而 `tailscaled` 还是旧版，`tailscale status` 会报
+`client version "1.106.4-1" != tailscaled server version "1.104.1-1"`。
+**要 `/etc/init.d/tailscale restart` 才算真正切换完成**（state 不变，不需要重新认证）。
+
+---
+
 ## 新增：WebUI 有了 HTTPS 地址（2026-12-12 深夜）
 
 手机上的 `http://100.x.x.x:5000` 老是顶一条「不安全」，iOS 也因此不给

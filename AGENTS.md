@@ -82,6 +82,33 @@ python tools\doctor.py                            :: 体检（--export 出诊断
   且 iOS 不给钥匙串填充
 - 会话密钥持久化在 `.temp/webui_secret.key`（已 ignore）；重启不再掉登录
 
+### 2026-12-13 凌晨：手机打不开的真因 + 路由器侧 Tailscale 体检
+
+**「去掉 `https://` 就好了」不是证书问题，是把明文端口套了 TLS：**
+
+| 地址 | 结果 |
+|---|---|
+| `https://100.x.x.x:5000` | 000（5000 是**明文** HTTP，服务端不说 TLS） |
+| `http://100.x.x.x:5000` | 200 |
+| `https://100.x.x.x/`（裸 IP，443） | 000（443 反代靠 **SNI** 选证书） |
+| `https://win-e462mto1sb0.tail506a91.ts.net/` | 302 → 登录页 |
+
+**记法：443 + 域名走 HTTPS；5000 永远是 `http://`。**
+
+路由器（ImmortalWrt 25.12.2，tailscale `1.104.1-r1` → **`1.106.4-r1`**）实测：
+
+- ✅ `advertise_routes=192.168.10.0/24`、`accept_routes=1`、`exit_node_allow_lan_access=0`、独立 `tailscale` firewall zone
+- ⚠️ **`disable_magic_dns=1`** → `100.100.100.100:53` **没监听**，`.ts.net` 在 LAN 上解析不了；**不能**把解析指到 `100.100.100.100`（黑洞）
+- 根因：dnsmasq 上游 `127.0.0.1#5053`（阿里 DoH）+ `noresolv=1`，**公共 DoH 不认识 `.ts.net`**
+- 已加单条静态解析（`/etc/config/dhcp`，备份 `.bak-20261213`）：
+  `dhcp.cfg01411c.address='/win-e462mto1sb0.tail506a91.ts.net/100.x.x.x'`
+  —— **只解决这一台**，其他主机名仍解析不了；整体支持要开 MagicDNS，会改变整个 LAN 的 DNS，暂不动
+- 手机上的 Loon 自带 Tailscale 客户端（`loon-ios-0e5c23`），**自己就是 tailnet 节点**，
+  走 IPv6 P2P，**不改子网路由也不依赖路由器 DNS** —— 所以 MagicDNS 没开也照样能连
+- **升级坑**：`apk add --upgrade tailscale` 要跑 ~4m45s，期间新版 CLI 配旧版 daemon
+  （`client version != tailscaled server version`），**必须 `/etc/init.d/tailscale restart`**
+  才算切换完（state 不变，不用重新认证）
+
 ### 2026-12-12 深夜：WebUI 接上 Tailscale HTTPS
 
 手机上的 `http://100.x:5000` 顶「不安全」提示、iOS 不给钥匙串填充。
