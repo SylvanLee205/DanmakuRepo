@@ -2315,3 +2315,107 @@ self.plugin_dict[name] = {...}      # ② 这才登记成"可达目标"
 `Unknown target` 出现 **0 次**（修复前每次开机必有一条），与 11-29 的改动预期一致。
 启动期唯一告警是 `产物 8ba69767:src_video:1 不满足恢复条件（文件大小未知）→ 标记 failed`，
 即本次重启截断的那段录制，属预期（不到 30MB 不做恢复尝试）。
+
+---
+
+## 抖音弹幕解码健壮性（2026-12-13）
+
+### 现场
+
+`logs/DMR-20261212(3).log` 里成对出现：
+
+```
+[2026-12-13 06:59:33,143][danmaku][error]: 'nickName'
+[2026-12-13 06:59:33,220][danmaku][error]: https://live.douyin.com/<房间号> 弹幕下载线程异常退出，正在重试...
+```
+
+完整栈：
+
+```
+File "F:/DanmakuRepo/DMR/Downloader/Danmaku/danmaku.py", line 179, in dmc_task
+    await dmc.start()
+File "F:/DanmakuRepo/DMR/LiveAPI/danmaku/__init__.py", line 125, in start
+    await asyncio.gather(
+File "F:/DanmakuRepo/DMR/LiveAPI/danmaku/__init__.py", line 107, in fetch_danmaku
+    result = self.__site_api.decode_msg(msg.data)
+File "F:/DanmakuRepo/DMR/LiveAPI/danmaku/douyin/__init__.py", line 153, in decode_msg
+    name = data['user']['nickName']
+KeyError: 'nickName'
+```
+
+全量统计：`KeyError: 'nickName'` 12 次，房间 `<房间号A>`（忧郁敏）4 次、
+`<房间号B>` 1 次。
+
+### 为什么值一条 KeyError 值得单独修
+
+看调用链就明白代价不是"少一条弹幕"：
+
+```
+decode_msg  ← websocket 收包循环直接调用，没有 try
+  ↑
+fetch_danmaku (DMR/LiveAPI/danmaku/__init__.py:107)
+  ↑
+asyncio.gather (line 125)
+  ↑
+dmc_task (DMR/Downloader/Danmaku/danmaku.py:179)
+  ↓ catch Exception → logger.exception → 整条 task 结束
+danmu_monitor: task.done() → 退避 await asyncio.sleep(min(15*retry, 60))
+```
+
+**一条消息解析失败 = 整条连接死 = 15~60 秒内该场次所有弹幕丢失。**
+抖音上新消息类型/加字段是持续发生的，光补默认值防不完，
+必须在**帧循环里兜一层**：坏的那条丢掉，其余照常收。
+
+### 实现
+
+`DMR/LiveAPI/danmaku/douyin/__init__.py`：
+
+```python
+def _nick(data: dict) -> str:
+    user = data.get('user') or {}
+    return (user.get('nickName')
+            or user.get('shortId')
+            or str(user.get('id') or '')
+            or '')
+```
+
+降级顺序的理由：抖音的机器人号/带货号常常只有 `id`；`MessageToDict`
+只输出**已设置**的字段，所以 proto3 的默认值不会替你补空串 ——
+**这正是硬取必炸的本质**（不是"偶尔字段缺失"这么随机）。
+
+`decode_msg` 的帧循环改成：
+
+```python
+for msg in payload_package.messagesList:
+    try:
+        msg_dict = cls._decode_one(msg, now)
+    except Exception as e:
+        logger.warning('抖音弹幕单条解析失败，已跳过（method=%s）: %r', msg.method, e)
+        continue
+    if msg_dict is not None:
+        msgs.append(msg_dict)
+```
+
+`_decode_one` 里同时收紧：
+
+| 原 | 现 |
+|---|---|
+| `data['content']` | `data.get('content', '')` |
+| `data['gift']['name']` / `['diamondCount']` | `_gift_field(data, ...)` |
+| `data['repeatCount']` | `data.get('repeatCount', 1) or 1` |
+| `if 'combo' in data['gift'] and not 'repeatEnd' in data` | `if 'combo' in gift and 'repeatEnd' not in data` |
+| 礼物无 `gift` 时拼出 `"X送给主播N个"`（截断） | 无礼物名时退成 `"X送出礼物"` |
+| 入场消息昵称为空 → 渲染出「来了」 | 无任何身份标识时 `return None`（丢弃） |
+
+### 测试
+
+`unit_tests/test_douyin_decode.py`（13 条）：不联网、不读配置，
+直接构造 protobuf 消息 + gzip 打包成真实 `PushFrame` 喂给 `decode_msg`。
+核心用例 `test_one_bad_message_does_not_kill_the_frame` —— 同一帧里
+放好-坏-好三条，断言好的两条都出来。
+
+全量：**798 → 811**，`OK`。
+
+> 附带发现：`User.id` / `User.shortId` 在这份 proto 里是 **int64**，
+> 不是字符串。写测试时若传 `shortId='abc'` 会直接
+> `TypeError: 'str' object cannot be interpreted as an integer`。

@@ -109,6 +109,44 @@ python tools\doctor.py                            :: 体检（--export 出诊断
   （`client version != tailscaled server version`），**必须 `/etc/init.d/tailscale restart`**
   才算切换完（state 不变，不用重新认证）
 
+### 2026-12-13：抖音弹幕 KeyError 'nickName'（真 bug，已修）
+
+日志里成对出现的 `[danmaku][error]: 'nickName'` + `弹幕下载线程异常退出，正在重试...`。
+
+**根因不是"少个字段"，是异常逃逸路径太短**：`decode_msg` 被 websocket 收包循环
+直接调用，任何一条消息解析失败 → `KeyError` 冒到 `fetch_danmaku` →
+`asyncio.gather` → `dmc_task` 整条连接挂掉 → **退避 15~60 秒**，
+这期间该场次弹幕**全丢**。所以修的时候补默认值只是第一步，重点是
+**帧循环里兜一层**（`_decode_one` 单条 try/except），坏消息丢一条、其余照收。
+
+- 三处 `data['user']['nickName']` → `_nick(data)`：昵称 → 短号 → 数字 id → 空串
+  （抖音的机器人号/带货号常常只有 `id`；`MessageToDict` 只输出**已设置**字段，
+  所以 proto3 默认值不会替你把 `nickName` 补成空串 —— 这也是硬取必炸的原因）
+- 礼物：`data['gift']['name'/'diamondCount']`、`data['repeatCount']` 全部 `.get()` 兜底
+  （「粉丝团灯牌」「互动礼物」这类无实物礼本来就没有这些字段）
+- `if 'combo' in gift and not 'repeatEnd' in data` → `'repeatEnd' not in data`
+  （原写法依赖 proto3 默认值不出现在 dict 的巧合，语义相同但别再靠巧合）
+- 无身份的入场消息（连 id 都没有）直接不产出，否则渲染出来只有「来了」
+- 实测 12 次 KeyError 集中在 `<房间号A>`（忧郁敏）与 `<房间号B>`
+- 测试 `unit_tests/test_douyin_decode.py` 13 条（构造 protobuf+gzip 帧，不联网），
+  总数 **798 → 811**；核心用例是 `test_one_bad_message_does_not_kill_the_frame`
+
+**顺带澄清一个误读**：用户报"一堆 code 400"。全量日志正则扫
+`(code|status|errno)[\"']?[:=][\"']?400\b` 命中 **0**。日志里所有 `400` 来自
+① 毫秒时间戳 `,400][`（35 处）② 配置里的 `86400` 秒（769 处）
+③ `frame=240027` / 文件大小 / UUID 片段。
+
+**真正的两类错误**（都不是代码 bug）：
+
+| 现象 | 次数 | 性质 |
+|---|---|---|
+| `HTTP error 404 Not Found`（抖音 CDN 签名地址失效） | 123 行 | 自动重连范畴 |
+| `KeyError: 'nickName'` | 12 | 本篇修的真 bug |
+
+404 进一步拆：**61 次是开场即 404**（拿到的流地址已过期），
+50 次流中断里 18 次录到 <20 秒、17 次录到 >30 分钟才断 —— 说明退避逻辑
+（`_attempt_secs >= 60` 就立即重连、不浪费退避）工作正常，不是录制器的问题。
+
 ### 2026-12-12 深夜：WebUI 接上 Tailscale HTTPS
 
 手机上的 `http://100.x:5000` 顶「不安全」提示、iOS 不给钥匙串填充。

@@ -8,6 +8,61 @@
 
 ---
 
+## 修复：抖音弹幕「线程异常退出，正在重试」（2026-12-13）
+
+日志里每过一会儿就出现一对：
+
+```
+[danmaku][error]: 'nickName'
+[danmaku][error]: https://live.douyin.com/<房间号> 弹幕下载线程异常退出，正在重试...
+```
+
+### 根因
+
+`DMR/LiveAPI/danmaku/douyin/__init__.py` 里三处都写死了 `data['user']['nickName']`。
+抖音下发的 `User` 并不总带昵称（部分机器人号/带货号只有 `id`，个别消息整个
+`user` 字段都没有），`json_format.MessageToDict` 只输出**已设置**的字段，于是：
+
+`KeyError` → `decode_msg` 抛出 → `fetch_danmaku` → `asyncio.gather` →
+`dmc_task` 整个挂掉 → **退避 15~60 秒重连**。
+
+代价不是"少一条弹幕"，而是**这段时间该场次所有弹幕全丢**。本次核对：
+全量日志里 `KeyError: 'nickName'` 共 12 次，集中在房间 `<房间号A>`
+（忧郁敏，4 次）与 `<房间号B>`（1 次）。
+
+### 改动
+
+| 位置 | 原写法 | 现写法 |
+|---|---|---|
+| 聊天 / 入场 / 礼物 | `data['user']['nickName']` | `_nick(data)`：昵称 → 短号 → 数字 id → 空串 |
+| 聊天正文 | `data['content']` | `data.get('content', '')` |
+| 礼物 | `data['gift']['name'/'diamondCount']`、`data['repeatCount']` | `_gift_field(...)` + `.get()` 兜底 |
+| 整帧循环 | 一条异常打死全帧 | `_decode_one()` 单条 try/except，**跳过坏的那条，其余照常收** |
+
+另外两处顺带收紧：
+
+- **combo 判断修正**：原 `if 'combo' in data['gift'] and not 'repeatEnd' in data`
+  里的 `not 'repeatEnd' in data` 依赖「proto3 默认值不出现在 dict」这个巧合。
+  改为 `'repeatEnd' not in data`，语义一致但不再靠巧合。
+- **无身份入场消息丢弃**：连 `id` 都没有的入场消息渲染出来只有「来了」两个字，
+  纯噪音，直接不产出。
+
+### 为什么不是"只加个 .get() 就完事"
+
+真正的坑在**异常逃逸路径**。`decode_msg` 由 websocket 收包循环直接调用，
+只要有一条消息解析失败，毁掉的是**整条连接**。抖音随时会上新消息类型、
+加字段，这类变化永远防不完；所以除了补默认值，更要在**帧循环里兜一层**，
+让未知的变化只损失一条消息。
+
+### 验证
+
+新增 `unit_tests/test_douyin_decode.py`（13 条，不联网，直接构造 protobuf + gzip 帧）：
+缺 `nickName` / 缺 `shortId` / 整个 `user` 缺失 / 缺 `content` / 缺 `gift` /
+缺 `diamondCount` / combo 未结束 / 未知 method / **同帧一条坏消息不影响其它消息** /
+`needAck` 回包。测试总数 **798 → 811**，全绿。
+
+---
+
 ## 修复：「手机打不开」的真因与路由器侧 Tailscale 体检（2026-12-13 凌晨）
 
 HTTPS 配好之后手机上打不开，去掉 `https://` 就好了。这不是证书问题，
