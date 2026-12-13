@@ -112,6 +112,50 @@ def git_push(cwd, remote, refspec):
     return r.returncode == 0, tail
 
 
+def ls_remote_sha(cwd, remote, branch):
+    """取远端分支当前 sha（取不到返回空串）。"""
+    r = subprocess.run(['git', 'ls-remote', remote, 'refs/heads/%s' % branch],
+                       cwd=cwd, capture_output=True, text=True,
+                       encoding='utf-8', errors='replace')
+    if r.returncode != 0:
+        return ''
+    for line in (r.stdout or '').splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].endswith('/' + branch):
+            return parts[0]
+    return ''
+
+
+def settle_nochange(cwd, remote, local_branch, remote_branch):
+    """本地工作区干净时，**再核一次远端**；远端落后就补推。
+
+    ⚠️ 2026-12-13 实踩（这个坑很隐蔽）：一次 TLS 断线让公开树出现
+    「本地已提交 2b241f3、远端还停在 e61b893」的状态。重跑
+    ``push_all.py --apply`` 时，worktree 是干净的 → 直接走 `nochange`
+    返回，一声不响地跳过推送，输出还写着「无变化」。
+
+    于是三方看起来全都"正常"：本地 `git log` 有提交、`git status`
+    干净、脚本说无变化 —— **只有代码没上去**。真正确诊要
+    ``git ls-remote origin main`` 才能看出来。
+
+    改用 sha 比对，本地与远端不一致就补推。网络不通时返回 'nochange'
+    并打印提示（不能因为查不到远端就把本地判成"要推"）。
+    """
+    local_sha = git(cwd, 'rev-parse', 'HEAD', check=False)
+    remote_sha = ls_remote_sha(cwd, remote, remote_branch)
+    if not remote_sha:
+        print('  无变化（远端状态查询失败，未补推）')
+        return 'nochange'
+    if local_sha and local_sha == remote_sha:
+        print('  无变化')
+        return 'nochange'
+    print('  本地 %s 与远端 %s 不一致 → 补推已有提交' %
+          (local_sha[:8], remote_sha[:8]))
+    ok, msg = git_push(cwd, remote, '%s:%s' % (local_branch, remote_branch))
+    print('  push: %s' % (msg or ('ok' if ok else '未知错误')))
+    return 'pushed' if ok else 'push_failed'
+
+
 #: 不允许进公开仓库的敏感模式。命中即要求显式 --allow-sensitive。
 SENSITIVE_PATTERNS = [
     (re.compile(r'sctp[A-Za-z0-9]{12,}'), 'Server酱 key'),
@@ -221,8 +265,9 @@ def sync_public(apply):
         # 真正同步之后，用 worktree 的 status 判断需要提交什么
         changed = git(WT_PUBLIC, 'status', '--porcelain')
         if not changed:
-            print('  无变化')
-            return 'nochange'
+            # 没有新内容要提交 ≠ 远端已经同步：上次推送可能中途断线，
+            # 留下了「本地有提交、远端没收到」的状态。见 settle_nochange。
+            return settle_nochange(WT_PUBLIC, 'origin', PUBLIC_LOCAL, PUBLIC_REMOTE)
     else:
         # 预览模式：worktree 没被碰过，status 必然是干净的，不能拿它判断。
         # 改成直接比树差异（HEAD 对 main），这才是 apply 时会被带进来的内容。
@@ -293,8 +338,8 @@ def sync_full(apply):
 
     changed = git(WT_FULL, 'status', '--porcelain')
     if not changed:
-        print('  无变化')
-        return 'nochange'
+        # 同公开仓库：本地干净也要核远端 sha，防止上次断线留下「已提交未推送」。
+        return settle_nochange(WT_FULL, FULL_REMOTE, FULL_BRANCH, 'main')
 
     print('  待提交 %d 项' % len(changed.splitlines()))
     if not apply:

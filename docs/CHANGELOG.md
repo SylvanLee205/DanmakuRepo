@@ -8,6 +8,50 @@
 
 ---
 
+## 修复：推送脚本会把「没推上去」报成「无变化」（2026-12-13）
+
+推私有仓库时 GitHub 的 TLS 连接中途断了（`unexpected eof while reading`），
+公开仓库那次也一起失败。可它**不是每次都报错**：
+
+- 第一次：私有 `push: fatal: ... TLS connect error` → 明确失败 ✅
+- 修好网络后重跑：公开仓库打印 **「无变化」，直接跳过** ❌
+
+问题在于脚本判断「要不要推」只看**本地** worktree 有没有未提交改动：
+
+```python
+changed = git(WT_PUBLIC, 'status', '--porcelain')
+if not changed:
+    print('  无变化')
+    return 'nochange'        # ← 远端落后也照走这里
+```
+
+worktree 干净 ⇒ 提前 return，压根没检查远端。那次的实际状态是：
+本地 `public` 已有 `2b241f3`、远端 `origin/main` 还停在 `e61b893`。
+于是本地 `git log` 有提交、`git status` 干净、脚本说无变化，
+**三方全都"正常"，只有代码没上去**。
+
+### 改了什么
+
+新增 `settle_nochange()`：本地干净时**再核一次远端 sha**（`git ls-remote`），
+不一致就补推。
+
+| 本地 vs 远端 | 行为 |
+| --- | --- |
+| 相同 | 打印「无变化」 |
+| 不同 | 打印「本地 xxxx 与远端 yyyy 不一致 → 补推已有提交」并 push |
+| 查不到远端（离线） | 打印「无变化（远端状态查询失败，未补推）」 |
+
+离线时**不**把本地判成"要推"，也不抛异常 —— 网络烂的时候报错要准，
+不能因为查不到就臆测。
+
+`sync_public` / `sync_full` 两条 `nochange` 分支都改走它。
+新增 `unit_tests/test_push_all.py` 4 条，其中一条直接读源码断言
+`settle_nochange(` 出现 3 次（1 定义 + 2 调用），防止有人图省事改回直连 return。
+
+测试 834 → **838**。
+
+---
+
 ## 修复：远程工具切换后 DMR 消失、要等半小时才回来（2026-12-13）
 
 用户报：手机上先用 UU远程，觉得不顺手改用 Windows RDP 连了一下；

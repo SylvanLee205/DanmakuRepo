@@ -54,7 +54,7 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 834 个测试
+python -m unittest discover -s unit_tests -t .   :: 838 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
@@ -139,6 +139,27 @@ DMR 是 20:44:27 RDP 连入**产生解锁事件**、`DMR_SessionWatch` 发现没
 
 **运维口径**：尽量只用一种远程工具。UU ↔ RDP 交替每次都会重新锁定会话 →
 每次都要重输密码（`fSingleSessionPerUser=1`，安全设计，无解）。
+
+### 2026-12-13：`push_all.py` 把「没推上去」报成「无变化」
+
+TLS 断线推成半截（本地 `public` 有 `2b241f3`、远端 `origin/main` 停在 `e61b893`），
+重跑脚本时因 worktree 干净直接 `return 'nochange'`，**压根没查远端**。
+
+**判别法**：`git status` 干净 + 脚本说无变化，**都证明不了远端已同步**。
+必须 `git ls-remote origin main` 比 sha。
+
+**已修**：新增 `settle_nochange()`，本地干净时再核远端 sha，不一致就补推；
+查不到远端（离线）时打印提示但不推、不抛。两条 nochange 分支（公开/私有）都改走它。
+`unit_tests/test_push_all.py` 4 条，其中一条直接读源码断言 `settle_nochange(`
+出现 3 次（1 定义 + 2 调用）—— 防止有人改回直连 return。测试 834 → **838**。
+
+**推送走哪个代理**：`git push` 会用 env 里的 `HTTPS_PROXY=127.0.0.1:14388`，
+那是 WorkBuddy 沙箱自己的代理（只放行白名单域名，github 会被 TLS 掐断）。
+GitHub 要用 Clash 的 `7890`：
+
+```bash
+env -u HTTPS_PROXY -u HTTP_PROXY git -c http.proxy=http://127.0.0.1:7890 push ...
+```
 
 ### 2026-12-13：控制台「一堆 code 400」日志里查不到 —— 找错流了
 
