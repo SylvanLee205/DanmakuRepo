@@ -66,10 +66,24 @@ SUPERVISE_LOCK = os.path.join(UP, 'logs', 'supervise.lock')
 RETRIES = 3                 # 启动重试次数
 WAIT_AFTER_LAUNCH = 25      # 每次启动后等多少秒查进程
 INITIAL_GRACE = 180         # 守护模式：开机后等这么久才允许 session 0 兜底
-LOGGED_IN_DEAD_GRACE = 1800  # 有人登录但 DMR 死了，等这么久才 session 0 兜底
-                             # （登录自启自己有 3 次重试；给够了时间，
-                             #   用户手动双击启动也不会被"已在运行"挡住）
+#: 有人登录但 DMR 死了，等这么久才介入兜底。
+#:
+#: ⚠️ 2026-12-13 从 1800（30 分钟）收到 180：那天 20:43:56 UU远程 用 **Connect**
+#: （而非 Reconnect）接管 session 1，重建了整套窗口站 → 附着在同一控制台上的
+#: `Start_Render.bat` 与 DMR **一起收到 CTRL_CLOSE_EVENT 直接消失**（日志里只有
+#: ffmpeg 的 `received signal 15`，没有「优雅停止完成」）。守护当时活着，
+#: 但按旧值要走 `wait-logon` 干等 30 分钟 —— 靠 20:44:27 的 RDP 连入产生解锁事件、
+#: 由 DMR_SessionWatch 抢回才没丢更多。纯 UU 场景（不再解锁）就是裸奔半小时。
+#:
+#: 登录自启自己有 3 次重试 × 25 秒 ≈ 75 秒，180 秒已经翻倍有余；
+#: 再长只是把「丢录制」的时间拉长，不再有别的收益。
+LOGGED_IN_DEAD_GRACE = 180
 POLL = 60                   # 守护模式轮询间隔（秒）
+#: 触发 DMR_Desktop 之后，等它在用户会话里把 DMR 拉起来的秒数。
+#: 登录模式首次尝试 25 秒内就能判定成功，90 秒足够覆盖一次失败重试。
+WAIT_DESKTOP_TASK = 90
+#: 「把窗口搬回用户桌面」的计划任务（Interactive + Highest，跑在用户会话里）。
+DESKTOP_TASK = 'DMR_Desktop'
 #: 互斥锁"陈旧"阈值。必须**大于**最坏持锁时长（migrate 分支 stop_all 最多
 #: 3×300s + 启动重试 3×25s ≈ 975s）。2026-11-16 之前是 150s，持锁超过 150s
 #: 后另一次运行会把锁判成陈旧删掉并并发进入 → 双 stop / 双 start。
@@ -647,13 +661,50 @@ def mode_supervise() -> int:
         release_lock()
 
 
+def launch_in_desktop() -> bool:
+    """让计划任务 ``DMR_Desktop`` 在**用户会话**里把 DMR 拉起来（带窗口）。
+
+    为什么不直接在当前进程里 Popen：守护进程跑在 **session 0**（开机任务），
+    它拉起的任何东西都在 session 0 —— **没有窗口，用户看不见**。
+    `DMR_Desktop` 是 Interactive + Highest 的计划任务，由任务计划程序投递到
+    已登录用户的会话里执行，等于借系统的手把「窗口」放回桌面。
+    （2026-12-13 实测：`Start-ScheduledTask DMR_Desktop` 在 session 1 正常执行，
+     autostart.log 有对应记录。）
+
+    返回 True = 起来了（`dmr_processes()` 非空）。
+    """
+    if DRY_RUN:
+        log(f'[DRY-RUN] 将运行计划任务 {DESKTOP_TASK}，把窗口搬回用户桌面。')
+        return True
+    try:
+        r = subprocess.run(['schtasks', '/run', '/tn', DESKTOP_TASK],
+                           capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=60)
+        detail = ((r.stdout or '') + (r.stderr or '')).strip().replace('\n', ' ')
+        log(f'已请求计划任务 {DESKTOP_TASK}（退出码 {r.returncode}）: {detail[:160]}')
+    except Exception as e:                                       # noqa: BLE001
+        log(f'触发 {DESKTOP_TASK} 失败（{type(e).__name__}: {e}）')
+        return False
+    for _ in range(WAIT_DESKTOP_TASK):
+        time.sleep(1)
+        try:
+            if dmr_processes():
+                return True
+        except Exception:                                        # noqa: BLE001
+            continue
+    log(f'{DESKTOP_TASK} 执行后 {WAIT_DESKTOP_TASK}s 仍未见 DMR 进程。')
+    return False
+
+
 def _supervise_loop() -> int:
     """守护循环主体（由 :func:`mode_supervise` 持锁后调用）。"""
     started = time.time()
     dead_since = None
     last_backstop = 0.0
     log(f'守护模式启动：初始宽限 {INITIAL_GRACE}s；有人登录时交给登录自启；'
-        f'无人登录且 DMR 未运行超过宽限期 → session 0 兜底。')
+        f'无人登录且 DMR 未运行超过宽限期 → session 0 兜底；'
+        f'有人登录但 DMR 死了超过 {LOGGED_IN_DEAD_GRACE}s → 走 {DESKTOP_TASK} '
+        f'把窗口搬回桌面（失败才 session 0 兜底）。')
 
     while True:
         try:
@@ -697,11 +748,12 @@ def _supervise_loop() -> int:
             time.sleep(POLL)
         elif decision == 'backstop':
             log(f'已等待 {int(now - dead_since)}s 登录自启仍未拉起 DMR → '
-                f'session 0 兜底启动（无窗口；要窗口请运行 '
-                f'DMR_Desktop 任务把它搬过来）。')
+                f'先试 {DESKTOP_TASK} 把窗口搬回用户桌面。')
             last_backstop = now
             dead_since = None
-            run_foreground()
+            if not launch_in_desktop():
+                log('搬窗口失败 → session 0 兜底启动（无窗口，录像优先）。')
+                run_foreground()
         else:  # start-s0
             log('无人登录且 DMR 未运行 → session 0 前台启动（守护循环接棒）。')
             run_foreground()

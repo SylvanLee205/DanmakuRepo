@@ -2513,3 +2513,77 @@ logging.getLogger('werkzeug').setLevel(logging.ERROR)
 `unit_tests/test_werkzeug_log.py` 16 条，不起 Flask、不联网，直接构造
 `LogRecord` / 驱动 handler。端到端另做过一次：真实 Flask + 5 个 TLS 握手包 →
 控制台 1 条聚合提示、日志 5 条原始记录、正常请求仍 200。
+
+## 远程工具抢 session 1 时 DMR 为什么会凭空消失（2026-12-13）
+
+### 现场
+
+- `qwinsta`：只有 `console` ID 1 + `rdp-tcp 65536` 侦听
+- `quser`：`administrator console 1 运行中 登录时间 2026/12/2 2:53`
+- ⇒ RDP / UU远程（网易 GameViewer）/ RustDesk **全都在复用 session 1**，
+  从来没有人新建过用户会话。`DWM-2/UMFD-2`、`DWM-3/UMFD-3` 是 RDP
+  **传输层**的图形栈（连接建时创建、断开时销毁），不是新的用户会话 —— 别误判。
+
+### 事件链（每条都有对应日志/事件 ID）
+
+```
+20:43:56  TerminalServices-LocalSessionManager 事件 59
+          RpcConnectImpl 来自 GameViewerServer.exe   ← UU 用 Connect 接管
+          40  会话 2 已断开（原因 0） / 会话 1 已断开（原因 5）
+          4779 Console 会话与窗口站断开 / 4778 重新连接
+20:44:03  4801 解除工作站锁定        ← 用户输密码
+20:44:08  DMR-20261213(1).log 最后一行：ffmpeg "received signal 15"
+          （全文没有「收到优雅停止请求」，也没有「优雅停止完成，退出。」）
+20:44:27  RemoteConnectionManager 261 侦听程序收到连接（100.77.84.46）
+20:44:28  1149 身份验证成功 / 4778 会话重新连接
+20:44:30  autostart.log「没有检测到 DMR，准备启动（第 1/3 次）」
+20:44:32  autostart.log「启动成功，DMR 已在运行。」
+```
+
+### 根因
+
+`Connect` 与 `Reconnect` 的差别是决定性的：
+
+- **Reconnect**（RDP 断开后重连）：把会话重新附着到已有的窗口站上，桌面对象不变 →
+  跑在上面的进程毫发无损。16:42 那次 iPhone RDP 就是这样，autostart.log
+  16:42:28 记的是 `noop`。
+- **Connect**（UU 的 `RpcConnectImpl`）：重新建立窗口站/桌面 →
+  原来附着在那个控制台上的进程收到 `CTRL_CLOSE_EVENT`。
+  `main.py` 只处理 `KeyboardInterrupt` 和 `.temp/graceful_stop_<PID>` 标志，
+  **没有 `SetConsoleCtrlHandler`**，于是 python 直接被终结；
+  ffmpeg 作为子进程收到 signal 15 硬退，`[正在录制]` 分段留在盘上。
+  守护 `Start_Render.bat` 与它共用同一个控制台，**一起死**，
+  所以不像崩溃那样 10 秒后自动重启。
+
+### 试过但无效的方案（重要，别再重复）
+
+「注册 `SetConsoleCtrlHandler`，在 `CTRL_CLOSE_EVENT` 里优雅收尾」——**做不到**。
+
+实测脚本（`.temp/ctrltest/`，验证后已删）：子进程 `CREATE_NEW_CONSOLE` 起一个
+带标题的 python，父进程 `EnumWindows` 找到窗口后 `PostMessage(hwnd, WM_CLOSE)`
+模拟点右上角 ×。三种写法各测一次：
+
+| handler | 收到事件 | 6 秒后进程 |
+|---|---|---|
+| 不注册 | 是（event 2 = CTRL_CLOSE） | 已死 |
+| 注册并 `return TRUE` | 是 | 已死 |
+| 注册 + handler 内 `FreeConsole()` | 是 | 已死 |
+
+`CTRL_CLOSE_EVENT` 是**通知**不是**询问**：handler 返回（或超时 ~5 秒）后系统
+仍然终结进程。要保住录制只能让进程**不依附那个控制台**。
+
+### 本次采取的做法
+
+1. `LOGGED_IN_DEAD_GRACE` 1800 → **180**
+   登录自启自己有 3 次 × 25 秒 ≈ 75 秒重试，180 秒已翻倍有余；再长只是拉长丢录制。
+2. 新增 `launch_in_desktop()`：backstop 时**先** `schtasks /run /tn DMR_Desktop`。
+   守护进程在 session 0，它 Popen 出来的东西都在 session 0（无窗口）；
+   `DMR_Desktop` 是 Interactive + Highest，由任务计划程序投递到已登录会话，
+   等于借系统的手把窗口放回桌面。失败才退回 `run_foreground()`（session 0，录像优先）。
+   （实测 `Start-ScheduledTask DMR_Desktop` 在 session 1 正常执行，autostart.log 有记录。）
+
+### 测试写法的一个坑
+
+`m.time` / `m.subprocess` 是**全局模块对象**，测试里直接 `m.time.sleep = ...`
+会把 `time.sleep` 全局改掉，同批 15 个无关用例跟着失败。
+必须用 `unittest.mock.patch.object(m.time, 'sleep', ...)`，退出时自动还原。

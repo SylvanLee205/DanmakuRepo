@@ -54,7 +54,7 @@
 ## 验证
 
 ```bat
-python -m unittest discover -s unit_tests -t .   :: 798 个测试
+python -m unittest discover -s unit_tests -t .   :: 834 个测试
 python tools\check_imports.py                     :: 模块导入完整性（不会触发真实清理）
 python tools\check_undefined_names.py             :: 未定义名字
 python tools\doctor.py                            :: 体检（--export 出诊断包）
@@ -108,6 +108,37 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 - **升级坑**：`apk add --upgrade tailscale` 要跑 ~4m45s，期间新版 CLI 配旧版 daemon
   （`client version != tailscaled server version`），**必须 `/etc/init.d/tailscale restart`**
   才算切换完（state 不变，不用重新认证）
+
+### 2026-12-13 深夜：UU远程 一 Connect，DMR 就跟着控制台一起没了
+
+用户描述：手机 UU远程 不顺手 → 改用手机 RDP 连了一下 → 电脑 UU远程 要求解锁 →
+解锁后"好像看到终端窗口一会儿就没了" → WorkBuddy/UU/终端眼里全空 →
+再用 RDP 连，DMR 自己起来了。
+
+**根因**：`session 1` 是唯一交互会话。UU 用 **Connect**（`GameViewerServer.exe`
+的事件 59 `RpcConnectImpl`）重建窗口站，不是 RDP 那种 **Reconnect** 附着。
+重建 → 附着在同一控制台上的 `Start_Render.bat` + DMR 一起收到 `CTRL_CLOSE_EVENT`
+被终结（日志只有 `received signal 15`，**没有**「优雅停止完成」）。
+`explorer` / WorkBuddy **从未退出** —— "桌面空了"是那个不完整视图的错觉。
+DMR 是 20:44:27 RDP 连入**产生解锁事件**、`DMR_SessionWatch` 发现没进程才拉起的。
+
+**已验证走不通**：「注册 `SetConsoleCtrlHandler` 优雅收尾」。实测三种写法
+（不注册 / `return TRUE` / handler 内 `FreeConsole`）进程**全部 6 秒内死**。
+`CTRL_CLOSE_EVENT` 是通知不是询问。要彻底免疫只能让 DMR 不依附控制台
+（`pythonw` + 日志），代价是丢掉那个控制台窗口 —— 未采纳。
+
+**已做**：
+- `LOGGED_IN_DEAD_GRACE` 1800 → **180**（原值意味着纯 UU 场景裸奔半小时）
+- 新增 `launch_in_desktop()`：backstop 先 `schtasks /run /tn DMR_Desktop`
+  借任务计划程序把窗口搬回用户会话，失败才退 session 0 前台启动
+- 测试 **827 → 834**，新增 `TestBackstopDelivery` 6 条
+
+**⚠️ 测试写法红线**：`m.time` / `m.subprocess` 是全局模块对象，
+直接 `m.time.sleep = ...` 会污染同批 15 个无关用例（实测踩到）。
+一律用 `unittest.mock.patch.object(...)`。
+
+**运维口径**：尽量只用一种远程工具。UU ↔ RDP 交替每次都会重新锁定会话 →
+每次都要重输密码（`fSingleSessionPerUser=1`，安全设计，无解）。
 
 ### 2026-12-13：控制台「一堆 code 400」日志里查不到 —— 找错流了
 

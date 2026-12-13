@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 MODULE_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -160,6 +161,135 @@ class TestSuperviseDecisions(unittest.TestCase):
         rc, lines = self._run_dry('', '0')  # 无桌面、无 DMR
         self.assertEqual(rc, 0)
         self.assertIn('grace', lines[-1])
+
+
+class TestBackstopDelivery(unittest.TestCase):
+    """兜底必须**进用户会话**，不能死在 session 0（2026-12-13）。
+
+    守护进程跑在 session 0，它 Popen 出来的东西都在 session 0 —— 没有窗口。
+    所以 backstop 改成先去触发 `DMR_Desktop` 计划任务（Interactive + Highest，
+    由任务计划程序投递到已登录用户的会话），失败才退回 session 0 前台启动。
+
+    ⚠️ 这里必须用 ``unittest.mock.patch`` 而不是直接赋值：
+    ``m.time`` / ``m.subprocess`` 就是**全局模块对象**，直接赋值会污染
+    其它所有测试（2026-12-13 实测：直接赋值导致同批 15 个无关用例失败）。
+    """
+
+    def test_logged_in_grace_is_short_enough(self):
+        """30 分钟太长：UU远程 关窗口那天最坏要裸奔半小时。锁定 180s。"""
+        m = load_module()
+        self.assertEqual(m.LOGGED_IN_DEAD_GRACE, 180)
+
+    def _drive_backstop(self, m, desktop_result):
+        """驱动守护循环走到 backstop 分支，返回调用顺序。
+
+        用假时钟 + 假 sleep：每睡一次推进足够秒数，第一轮记 dead_since，
+        第二轮即可越过 LOGGED_IN_DEAD_GRACE。
+        """
+        called = []
+
+        class _Stop(Exception):
+            pass
+
+        clock = [1_000_000.0]
+        state = {'running': False, 'spins': 0}
+
+        def fake_sleep(n):
+            clock[0] += max(n, 1)
+            state['spins'] += 1
+            if state['spins'] > 20:        # 兜底：判断错了也别把测试挂死
+                raise _Stop
+
+        def fake_dmr():
+            return [(4321, 1)] if state['running'] else []
+
+        def fake_desktop():
+            called.append('desktop')
+            if desktop_result == 'raise':
+                raise _Stop
+            if desktop_result is True:
+                state['running'] = True    # 模拟任务成功把 DMR 拉起来
+            return desktop_result
+
+        def fake_foreground():
+            called.append('s0')
+            raise _Stop
+
+        with mock.patch.object(m.time, 'time', lambda: clock[0]), \
+                mock.patch.object(m.time, 'sleep', fake_sleep), \
+                mock.patch.object(m, 'log', lambda s: None), \
+                mock.patch.object(m, 'launch_in_desktop', fake_desktop), \
+                mock.patch.object(m, 'run_foreground', fake_foreground), \
+                mock.patch.object(m, 'dmr_processes', fake_dmr), \
+                mock.patch.object(m, 'has_desktop_session', lambda: True), \
+                mock.patch.object(m, 'DRY_RUN', False):
+            with self.assertRaises(_Stop):
+                m._supervise_loop()
+        return called
+
+    def test_backstop_prefers_desktop_task(self):
+        """backstop 分支必须**先**触发桌面任务，且不再走 session 0。"""
+        m = load_module(['--boot-fallback', '180'])
+        self.assertEqual(self._drive_backstop(m, 'raise'), ['desktop'])
+
+    def test_backstop_falls_back_to_session0_when_desktop_fails(self):
+        """"搬窗口"失败时才退回 session 0 前台启动（录像优先于窗口）。"""
+        m = load_module(['--boot-fallback', '180'])
+        self.assertEqual(self._drive_backstop(m, False), ['desktop', 's0'])
+
+    def test_backstop_skips_session0_when_desktop_succeeds(self):
+        """搬窗口成功 → 不进 session 0（否则会多开一个无窗口实例）。"""
+        m = load_module(['--boot-fallback', '180'])
+        self.assertEqual(self._drive_backstop(m, True), ['desktop'])
+
+    def test_launch_in_desktop_reports_failure_when_task_errors(self):
+        m = load_module()
+
+        class R:
+            returncode = 1
+            stdout = ''
+            stderr = 'ERROR: 任务不存在'
+
+        seen = []
+
+        def fake_run(argv, **kw):
+            seen.append(argv)
+            return R()
+
+        with mock.patch.object(m, 'log', lambda s: None), \
+                mock.patch.object(m, 'dmr_processes', lambda: []), \
+                mock.patch.object(m, 'DRY_RUN', False), \
+                mock.patch.object(m, 'WAIT_DESKTOP_TASK', 1), \
+                mock.patch.object(m.time, 'sleep', lambda n: None), \
+                mock.patch.object(m.subprocess, 'run', fake_run):
+            self.assertFalse(m.launch_in_desktop())
+        self.assertEqual(seen[0], ['schtasks', '/run', '/tn', m.DESKTOP_TASK])
+
+    def test_launch_in_desktop_succeeds_when_process_appears(self):
+        m = load_module()
+
+        class R:
+            returncode = 0
+            stdout = '成功'
+            stderr = ''
+
+        with mock.patch.object(m, 'log', lambda s: None), \
+                mock.patch.object(m, 'DRY_RUN', False), \
+                mock.patch.object(m, 'WAIT_DESKTOP_TASK', 3), \
+                mock.patch.object(m, 'dmr_processes', lambda: [(1234, 1)]), \
+                mock.patch.object(m.time, 'sleep', lambda n: None), \
+                mock.patch.object(m.subprocess, 'run', lambda *a, **k: R()):
+            self.assertTrue(m.launch_in_desktop())
+
+    def test_launch_in_desktop_dry_run_sends_nothing(self):
+        m = load_module()
+        sent = []
+        with mock.patch.object(m, 'log', lambda s: None), \
+                mock.patch.object(m, 'DRY_RUN', True), \
+                mock.patch.object(m.subprocess, 'run',
+                                  lambda *a, **k: sent.append(a)):
+            self.assertTrue(m.launch_in_desktop())
+        self.assertEqual(sent, [])
 
 
 class TestOwnershipFilter(unittest.TestCase):
