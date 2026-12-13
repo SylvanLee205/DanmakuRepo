@@ -2419,3 +2419,97 @@ for msg in payload_package.messagesList:
 > 附带发现：`User.id` / `User.shortId` 在这份 proto 里是 **int64**，
 > 不是字符串。写测试时若传 `shortId='abc'` 会直接
 > `TypeError: 'str' object cannot be interpreted as an integer`。
+
+---
+
+## WebUI 的 400 为什么只出现在控制台（2026-12-13）
+
+### 现场
+
+用户：「我当时确实在控制台看到了一堆 400，然后翻了日志，好像确实没看到控制台
+显示的那些。」
+
+`grep 400 logs/*.log` 命中 0 条真实状态码（详见上一节对「400 误读」的澄清）。
+但用户看到的是**真的** —— 只是它走的是另一个输出流。
+
+### 根因：handler 只挂在具名 logger 上，root 是空的
+
+```python
+# main.py
+logger = logging.getLogger('DMR')          # 具名 logger
+logger.addHandler(console_handler)         # ← handler 全挂这里
+logger.addHandler(file_handler)
+# root logger 一个 handler 都没有
+```
+
+```python
+# DMR/WebService/webapi.py create_app()
+log = logging.getLogger('werkzeug')
+log.setLevel(logging.ERROR)                # 压掉正常访问日志
+# 没有 addHandler，propagate 默认 True
+```
+
+werkzeug 的 `_internal._log()` 第一次执行时会：
+
+```python
+if not _has_level_handler(_logger):        # 整条 logger 链上有没有能接这个级别的 handler
+    _logger.addHandler(_ColorStreamHandler())   # 没有 → 自己挂一个，写 sys.stderr
+```
+
+`_has_level_handler` 会沿 `parent` 一路查到 root。root 没有 handler → 返回 False →
+wegzeug 自己挂一个 **stderr** handler。后果：
+
+- werkzeug 的 `code 400` 只进 stderr（控制台），**不进日志文件**；
+- `DMR` 自己的日志因为 handler 在 `DMR` 上，**不经过 root**，所以照常落盘。
+
+这就是「控制台有、日志没有」的全部原因。**不是日志漏写，也不是被清理。**
+
+### 复现（可当回归用例）
+
+```python
+# 完全复刻 main.py 的接线，然后用 TLS ClientHello 打明文端口
+dmr = logging.getLogger('DMR'); dmr.addHandler(file_handler)   # root 保持空
+logging.getLogger('werkzeug').setLevel(logging.ERROR)
+# → 控制台出现 "code 400, message Bad request syntax ('\x16\x03\x01...')"
+# → 日志文件是空的
+
+# 把 file_handler 也挂到 werkzeug 上之后，同一条就落盘了
+```
+
+### 那些 400 到底是什么
+
+**TLSClientHello 打到了明文端口。** `16 03 01` 是 TLS 握手记录头，
+`03 03` 是 TLS1.2 的版本号；5000 是明文 HTTP，werkzeug 拿它当请求行解析 →
+`Bad request syntax` → 400。这正是 12-12 修 HTTPS 那次踩的坑在服务端的投影：
+用户在地址栏把 `http://` 改成 `https://`，浏览器就会发这个包。
+其余来源是局域网/公网的端口扫描（`Bad request version`、各种乱码字节）。
+
+### 实现要点
+
+`DMR/utils/werkzeuglog.py`：
+
+| 组件 | 职责 |
+|---|---|
+| `install()` | 摘掉 werkzeug 自挂的 stderr handler，换成「落盘 relay + 控制台聚合器」，并 `propagate=False` |
+| `_NamedRelayHandler` | 转发给 file_handler 前把 `record.module/name` 改成 `werkzeug` |
+| `_AggregateHandler` | 4xx 按「状态码 + 时间窗」聚合；5xx 与无状态码的行原样透出 |
+| `_NotOwnedFilter` | 给 root 上那份 file_handler 用，排除 `DMR*` / `werkzeug`，避免重复写 |
+
+**两条容易搞错的细节：**
+
+1. **`%(module)s` 取的是打日志的文件名**。werkzeug 的日志在 `werkzeug/_internal.py`
+   里创建，直接落盘会写成 `[_internal][ERROR]:`，事后翻日志认不出是谁。
+   所以在 relay 里把 `module` 改成 `werkzeug`。
+2. **root 挂 handler 后，`DMR` 必须 `propagate=False`**。否则 `DMR.engine`
+   的日志会先经 `DMR` 的 handler、再冒到 root 的 handler，文件里出现两遍。
+
+**顺带修的真实盲区**：root 空着意味着 `urllib3` / `aiohttp` / `requests` /
+`websockets` 的 WARNING、ERROR **从来没进过日志**。虽然这次没有留下可见损失，
+但「重连失败只在一闪而过的控制台里」这种事大概率已经发生过很多次。
+现在它们也会落盘（`_NotOwnedFilter` 只排除 DMR 与 werkzeug，其余全放行）。
+
+### 测试
+
+`unit_tests/test_werkzeug_log.py` 16 条，不起 Flask、不联网，直接构造
+`LogRecord` / 驱动 handler。端到端另做过一次：真实 Flask + 5 个 TLS 握手包 →
+控制台 1 条聚合提示、日志 5 条原始记录、正常请求仍 200。

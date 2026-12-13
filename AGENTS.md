@@ -109,6 +109,49 @@ python tools\doctor.py                            :: 体检（--export 出诊断
   （`client version != tailscaled server version`），**必须 `/etc/init.d/tailscale restart`**
   才算切换完（state 不变，不用重新认证）
 
+### 2026-12-13：控制台「一堆 code 400」日志里查不到 —— 找错流了
+
+用户报告的原话值得原样保留：「**我当时确实在控制台看到了一堆 400，然后翻了日志，
+好像确实没看到控制台显示的那些**」。两句都是真的，因为**它们本来就是两个流**。
+
+**根因：handler 只挂在具名 logger `DMR` 上，root 是空的。**
+
+- `main.py`：`logger = logging.getLogger('DMR')` + `addHandler(...)`，root 没有 handler
+- `webapi.create_app()`：`logging.getLogger('werkzeug').setLevel(ERROR)`，**没挂 handler**
+- werkzeug 的 `_internal._log()` 首跑时用 `_has_level_handler()` 沿 parent 查到 root，
+  发现一个都接不住 → **自己挂一个写 `sys.stderr` 的 `_ColorStreamHandler`**
+
+于是 werkzeug 的输出只进 stderr（控制台），**永远不进 `logs/DMR-*.log`**；
+`Start_Render.bat` 把 stderr 并进同一个控制台，所以"看得见、查不到"。
+
+**那些 400 是什么**：`16 03 01` 是 TLS ClientHello 记录头 —— 就是**把 `https://`
+打到明文端口 5000**（12-12 修 HTTPS 那次踩的坑在服务端的投影）。werkzeug 拿它当
+HTTP 请求行解析 → `Bad request syntax` → 400。其余来源是端口扫描。
+**不影响录制，不需要处理。**
+
+**顺带发现的真实盲区**：root 空着意味着 `urllib3` / `aiohttp` / `requests` /
+`websockets` 的 WARNING、ERROR **从来没进过日志**（重连失败只在一闪而过的控制台里）。
+
+修法（`DMR/utils/werkzeuglog.py` 新增 + `main.py` 一行调用）：
+
+| 组件 | 要点 |
+|---|---|
+| `install()` | 摘掉 werkzeug 自挂的 stderr handler，换「落盘 relay + 控制台聚合器」，`propagate=False` |
+| `_NamedRelayHandler` | 落盘前把 `record.module/name` 改成 `werkzeug` |
+| `_AggregateHandler` | 4xx 按「状态码 + 60 秒窗」聚合，**5xx 不聚合** |
+| `_NotOwnedFilter` | root 那份 file_handler 排除 `DMR*`/`werkzeug`，避免写两遍 |
+
+**两个必踩的细节**：
+
+1. **`%(module)s` 取的是打日志的文件名**。werkzeug 在 `werkzeug/_internal.py` 里
+   创建日志，不改 `record.module` 会写成 `[_internal][ERROR]:`，事后认不出是谁。
+2. **root 挂 handler 后 `DMR` 必须 `propagate=False`**，否则 `DMR.engine` 的日志
+   先经 `DMR` 的 handler、再冒到 root，文件里出现两遍。
+
+测试 `unit_tests/test_werkzeug_log.py` 16 条（不起 Flask、不联网），
+总数 **811 → 827**。端到端实测：5 个 TLS 握手包 → 控制台 1 条聚合提示、
+日志 5 条原始行、`GET /` 仍 200。
+
 ### 2026-12-13：抖音弹幕 KeyError 'nickName'（真 bug，已修）
 
 日志里成对出现的 `[danmaku][error]: 'nickName'` + `弹幕下载线程异常退出，正在重试...`。

@@ -562,6 +562,19 @@ if __name__ == '__main__':
     logger.addHandler(console_handler)
     logger.addHandler(file_handler)
 
+    # ── WebUI 的 HTTP 服务器日志接入 DMR 的日志体系 ────────────────────
+    # （2026-12-13 实查）用户看到控制台"一堆 code 400"、翻 logs/ 却一条都没有。
+    # 根因：handler 只挂在具名 logger 'DMR' 上，root 是空的；werkzeug 自己在
+    #       第一次打日志时检测"链上有没有 handler"，判定没有 → 挂一个写
+    #       **stderr** 的 handler。于是它所有输出只进控制台、永不进日志文件。
+    # 现在：原始行落盘 + 控制台按状态码聚合降噪（附排查提示）。
+    # 详见 DMR/utils/werkzeuglog.py 顶部。
+    try:
+        from DMR.utils.werkzeuglog import install as _install_werkzeug_log
+        _install_werkzeug_log(logger, file_handler, console_handler)
+    except Exception as _e:                                  # noqa: BLE001
+        logger.debug(f'werkzeug 日志接入失败（不影响运行）: {_e}')
+
     # 崩溃现场快照：把主线程/子线程未捕获异常、C 层崩溃的完整栈写进
     # .temp/crash-*.txt。没有这个的话，线程死掉是完全静默的。
     try:
