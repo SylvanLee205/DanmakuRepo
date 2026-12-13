@@ -1,11 +1,15 @@
 # 交接文档 · DanmakuRepo（AI 接手请先读这一份）
 
-> 最后更新：**2026-12-02 03:35**（坑速查补一条系统层坑：启动文件夹里的未知扩展名会被 ShellExecute；状态快照见第 2 节）
+> 最后更新：**2026-12-14 00:25**（状态快照同步到 `3e5dcc1` / 838 测试 / 52 任务）
 >
-> 上一版：2026-11-29 22:45（修掉启动瞬间 `Unknown target 'cleaner'` 的插件注册时序）
+> 上一版：2026-12-02 03:35（坑速查补一条系统层坑：启动文件夹里的未知扩展名会被 ShellExecute）
 >
 > 本文件是**给下一个接手者（尤其是 AI）**的入口。先读这一份，再按第 1 节指路读别的。
 > 读完能回答"这项目在干什么、现在什么状态、哪些事不能做、出事该查哪" = 交接完成。
+>
+> ⚠️ **第 2 节的详细数字是 2026-11-29 的快照**（保留作对照）。
+> 要最新状态看仓库根 `AGENTS.md` 的「当前状态」一节，或直接跑
+> `.venv\Scripts\python.exe tools\check_dmr_alive.py`。
 
 ---
 
@@ -45,13 +49,15 @@
 3. `docs/project_state.md` —— 当前状态与设计取舍
 4. `README.md` —— 怎么用、一键脚本清单、常见问题表
 
-工具脚本索引在 `tools/README.md`（**52 个脚本**，按"我要干什么"分组，不按字母序）。
+工具脚本索引在 `tools/README.md`（**58 个脚本**，按"我要干什么"分组，不按字母序）。
 
 ---
 
 ## 2. 当前状态快照（2026-11-29 22:45，开机自启复核后）
 
-> **先读这段**。折叠块里是 11-16 / 11-09 的历史快照，数字已旧但结论仍成立。
+> **⚠️ 这一节是 2026-11-29 的历史快照**，其中的 PID / 任务数 / 测试数都已过期，
+> 只作对照用。**要看最新状态请读仓库根 `AGENTS.md` 的「当前状态」一节**。
+> 折叠块里是 11-16 / 11-09 的更快照，数字已旧但结论仍成立。
 
 | 项 | 状态 |
 |---|---|
@@ -243,7 +249,8 @@ main.py
 | **同一产物每次重启都在 `failed`/`rendered` 之间跳** | 半截 mp4 判 `FAILED` 后又被"磁盘上有文件"改回 `RENDERED`（`_settle_existing_product` 只认 `SKIPPED`）。已改成**库状态优先**：`UPLOADED`/`FAILED` 都保持，只有无记录才按磁盘推断 |
 | **一场直播被切成两场、日志里突然 `liveend` 又 `livestart`** | `Onair()` 超时/风控返回 `None`，被 `if not Onair()` 当成确认下播，累计到点就换 `sess_id`。已改三态：`None` = 未知，等下一轮 |
 | **跑 `check_imports.py` 后源视频少了几个** | Cleaner 构造时 `_rearm_pending()` 会把到期的待删条目重新提交删除。已加 `rearm_pending=False`，该脚本不再触发 |
-| `push_all.py --apply` 打印「公开=nochange」**但其实推了** | 11-09 实踩：输出 nochange 之后，公开 worktree 与 `origin/main` 都出现了新提交（`a898d2b`，标题 = 开发主干最新提交，diff 就是那 5 个 md）。**别只看脚本输出**，用 `git ls-remote origin refs/heads/main` 比 hash、用 `git -C <项目>-prodsync log -1 --format=%s` 比标题确认。成因未查清（疑似 apply 分支的返回值/统计顺序），内容正确性没问题；另注意重复跑 `--apply` 会额外生成一条私有快照提交（状态库每次都在变），无害但没必要 |
+| `push_all.py` 打印「公开=nochange」**但其实推了** / 或者**其实没推** | **两种假象都出现过，都已修（2026-12-13）**。① 旧版只看 `git status`，已提交已推也报 nochange；② 更狠的一种：TLS 断线后本地已提交、远端落后，worktree 干净 → 直接 `return 'nochange'`，**压根不查远端**，于是「本地 log 有提交 + status 干净 + 脚本说无变化」三方全绿而代码没上去。现在有 `settle_nochange()`：本地干净时 `git ls-remote` 比 sha，不一致自动补推；离线时只提示不推。**判别法永远只有一个：`git ls-remote origin refs/heads/main` 比 sha**，别信脚本输出 |
+| `git push` 报 `TLS connect error: error:0A000126:... unexpected eof while reading` | **不是网络坏，是代理指错了**。`env` 里 `HTTPS_PROXY=127.0.0.1:14388` 是 WorkBuddy **沙箱**代理（只放行白名单域名），GitHub 会被它掐断。真 Clash 是 `127.0.0.1:7890`。用 `env -u HTTPS_PROXY -u HTTP_PROXY git -c http.proxy=http://127.0.0.1:7890 push ...` |
 | **`push_all.py` 说"工作区有未提交改动"但 `git diff` 是空的** | 全是**未跟踪**的垃圾文件（`.DS_Store` 等）。`dev_dirty()` 只看 `git status --porcelain` 有没有输出，`??` 也算脏。`git diff` 看不到未跟踪文件，所以极易误判。用 `git status --porcelain` 看 `??` 那几行 |
 | `.DS_Store` 越清越多、清不完 | 从 Mac / Finder 浏览这个 SMB 共享**必然**在 Windows 盘生成。只能靠 `.gitignore` 挡住（已加 `.DS_Store` / `._*` / `Thumbs.db` / `desktop.ini`），不要指望手动删干净 |
 | 心跳日志里的主播数跟 `configs/` 实际数量对不上 | `main.py` 心跳曾用启动时快照 `n_tasks`，热加载增删主播后不刷新（实测写 33、实际 35）。已改成每次现取 `dmr.engine.task_dict` |
@@ -259,6 +266,10 @@ main.py
 | **磁盘越用越多，想缩短清理延迟 / 把弹幕版挪去冷存** | 弹幕版**永久留本地是用户硬性要求**（`tools/clean_confirmed_uploaded.py` 开头），缩短 `delay` 只影响原视频周转区，对增长无效。单调增长是预期行为。真风险是命中跳过上传的成品**只有本地一份、无云端备份** —— 该做异地备份，不是删本地。另：`clean_sources.py` 默认后悔期必须是 1440 分钟（24h），因为跳过上传的分段不产生上传事件、可能没进 `pending_clean.json`，队列防护兜不住 |
 | **开机日志里闪一条 `Unknown target 'cleaner'`，之后整晚不再出现** | 插件"先干活、后登记"：`Cleaner.start()` 会立刻重派 `pending_clean.json` 的延迟清理，回包 `target='cleaner'` 发给自己时它还没进 `plugin_dict` → 判未知目标丢弃，连带 `src_video → cleaned` 的状态回写一起丢（要等下次启动对账补回）。已改**先登记再 start()**，并把 cleaner 提到 `enabled_plugins` 最前。`enabled_plugins` 的其余顺序别乱调：downloader 在 render 前、uploader 在 render 后 |
 | **开机后某个「已禁用」的启动项被无关程序反复打开（实测：Zed 打开 `Tailscale.lnk.disabled`），每次登录重演** | 资源管理器处理启动文件夹时会对其中**每个文件**做一次 ShellExecute，**不只看 `.lnk`**。把 `Tailscale.lnk` 原地改名成 `.lnk.disabled` 后，未知扩展名落到 `HKCR\Unknown\shell\open\command` = `OpenWith.exe %1`，再叠加 `HKCU\...\Explorer\FileExts\.disabled\OpenWithList` 里记着的 `Zed.exe`，于是无人值守也能被拉起（Zed 日志 `Binary files are not supported`）。**禁用启动项不要原地改名**：移出启动文件夹（现备份在 `C:\ProgramData\Tailscale\keepalive\Startup-backup\`）并删掉对应的 `FileExts\<ext>` 键。**启动文件夹里只应出现 `.lnk` / `.cmd` / `.exe` / `.bat`** |
+| **控制台「一大堆 code 400」，翻日志却一条都没有** | 两句都是真的，因为是**两个流**。`main.py` 的 handler 只挂在具名 logger `DMR` 上、**root 是空的** → 第三方库日志冒到 root 没人接 → `werkzeug` 用 `_has_level_handler()` 发现后**自己挂一个写 `sys.stderr` 的 handler** → 只进控制台、永不落盘。已修（`DMR/utils/werkzeuglog.py`）。**通用判据：遇到「控制台有、日志没有」，先查 `logging.getLogger('<那家伙>').handlers` 是否非空**。那些 400 本身是 `16 03 01`（TLS ClientHello 打到**明文端口 5000**）+ 端口扫描，**不影响录制** |
+| **DMR 连同控制台窗口一起凭空消失，日志只有 `received signal 15`** | 远程工具用 **Connect**（不是 Reconnect）接管了 session 1 → **重建整套窗口站** → 附着在同一控制台上的 `Start_Render.bat` + DMR 一起收到 `CTRL_CLOSE_EVENT` 被终结。守护与 DMR 共用一个控制台，所以不会 10 秒后重启。**别被"桌面空了"误导**：`explorer` / WorkBuddy 从头到尾没退出，那是不完整视图的错觉。❗注册 `SetConsoleCtrlHandler` **试过三种写法全部 6 秒内死**（它是通知不是询问），别再试。现方案是 `LOGGED_IN_DEAD_GRACE=180` + `launch_in_desktop()` 把窗口搬回用户会话 |
+| **日志里成对出现 `[danmaku][error]: 'nickName'` + `弹幕下载线程异常退出，正在重试...`** | `MessageToDict` **只输出已设置字段**，proto3 默认值不会把 `nickName` 补成空串 → 抖音机器人号/带货号（只有 `id`）**必炸**。更关键：`decode_msg` 由收包循环直接调用、没有 try，一条炸 → `dmc_task` 整条连接死 → 退避 15~60 秒，**该场次弹幕全丢**。已修：字段兜底 + **帧循环按消息 try/except**。**教训：给字段兜底 ≠ 修好异常，要同时收窄一条错误能炸多大范围** |
+| **成品几乎拖不动 / 关键帧间隔离谱** | `ffprobe` 的 `r_frame_rate` 在抖音 TS 上不可信（无逐包时长 → 退回 SPS 声明的 `2000/1`，而该 SPS 又写 `fixed_frame_rate_flag=0`，2000 无意义）。旧 `get_fps()` 无条件优先 `r` 把 2000 放出去 → `-g 8000`。**更坑的是「补 -r 修帧率」也用它取值 → `-r 2000` 必被 QSV 拒 → 白等 120 秒降级软编**（历史 21 次，一次都没救回硬件）。**教训：同一函数既做"诊断"又取"修正值"时，必须确认它不会返回诊断出的那个坏值** |
 
 ---
 

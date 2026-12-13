@@ -8,7 +8,7 @@
 
 **DanmakuRepo（DMR）**：Windows 上的无人值守直播归档系统。
 自动发现 B 站/抖音开播 → 录制 → 拉弹幕转 `.ass` → ffmpeg 渲染"弹幕版" →
-推百度网盘 → 微信通知。7×24 跑着，45 个主播（2026-11-29 实盘）。
+推百度网盘 → 微信通知。7×24 跑着，**52 个任务配置**（2026-12-14 实盘；`configs/temp/` 另有 110 个停用）。
 录制期还会自查坏流与清晰度换档，坏源不在渲染上白烧。
 
 **生产目录**：`F:\DanmakuRepo`（本机）· Python 3.11 venv · 主入口 `main.py`
@@ -65,12 +65,13 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 > 首次跑 `Setup.bat` 才生成）。2026-12-11 就栽了这两条，本地全绿、克隆一跑就挂。
 > 自查方法：临时把 `configs/global.yml` 移走再跑全量。
 
-## 当前状态（2026-12-12 15:25 快照，细节看 HANDOVER.md 第 2 节）
+## 当前状态（2026-12-14 00:25 快照）
 
-- DMR + 守护进程运行中（12-12 **15:2x 重启**过，新 PID 见 `tools/check_dmr_alive.py`）
-- 任务配置 49 个启用 + 110 个停用（`configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
+- DMR + 守护进程运行中（12-13 **22:11 重启**，`@ 526044a`；实查 `tools/check_dmr_alive.py`）
+- 任务配置 **52 个**启用 + 110 个停用（`configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
   （`sessions` 表只有 31 行 / 12 个任务 —— 2026-11 才落地的表，历史场次没进去，
   所以「最后开播」必须双路合并，见下面 12-12 上午那节）
+- 代码版本 `main` HEAD = **`3e5dcc1`**；测试 **838 全绿**
 - 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
 - 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
 - `enabled_plugins` = `['cleaner', 'downloader', 'render', 'uploader', 'webservice']`
