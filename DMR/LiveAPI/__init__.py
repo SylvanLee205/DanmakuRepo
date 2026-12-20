@@ -1,4 +1,5 @@
 from ..utils import *
+from .BaseAPI import RadioOnlyStreamError
 import logging
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,10 @@ class LiveAPI():
     def GetStreamURL(self, **kwargs):
         try:
             return self.api_class.get_stream_url(**kwargs)
+        except RadioOnlyStreamError:
+            # 只有 radio 语音线路：必须原样透传给下载器做「跳过」处理，
+            # 吞成 None 会被当成"取流失败"进入报错重连循环（2026-12-19 的坑）。
+            raise
         except Exception as e:
             logger.debug(e)
 

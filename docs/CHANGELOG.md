@@ -8,6 +8,28 @@
 
 ---
 
+## 修复：抖音 radio（语音直播）线路直接跳过，不再录 256x256 白底占位流（2026-12-20）
+
+**现象**（2026-12-19 晚 TG家里蹲）：主播切到语音直播后，日志反复刷
+`直播流下载速度过慢, 请保证网络带宽充足.` → `流中断（本次录到 15~141 秒）` → 重连，
+一夜 39 次；分辨率被探成 `256x256`，产出的「弹幕版」是白底占位画面 + 音频。
+
+**原因**：接口给的是 radio 线路 `pull-flv-l1.douyincdn.com/radio/stream-<id>_or4.flv` ——
+256x256 纯白占位视频轨 + AAC 音频，源站时钟只有实时 ~0.78x，正好卡在 0.8x 慢速熔断线下面。
+
+**改动**：
+- `DMR/LiveAPI/douyin.py`：新增 `is_radio_url()`（只看路径 `/radio/`，**不能**看 `_or4` 后缀——
+  那是 origin 画质的正常后缀）；`get_stream_urls()` 过滤 radio 线路，全被过滤光时抛
+  `RadioOnlyStreamError`。
+- `DMR/LiveAPI/BaseAPI.py` / `__init__.py`：新增并原样透传 `RadioOnlyStreamError`
+  （不吞成 `None`，否则会被当成"取流失败"进入报错重连循环）。
+- `DMR/Downloader/stream_downloader.py`：`start_helper` 在发 `livestart` 之前预取地址，
+  遇到 `RadioOnlyStreamError` 只记一条 info（「跳过本次，不录制；每 60 秒复查一次」），
+  不建场次、不发 `liveerror`；视频线路恢复后自动开录。
+- 新增 `unit_tests/test_douyin_radio_skip.py`（10 例）。
+
+---
+
 ## 修复：推送脚本会把「没推上去」报成「无变化」（2026-12-13）
 
 推私有仓库时 GitHub 的 TLS 连接中途断了（`unexpected eof while reading`），

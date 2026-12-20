@@ -7,9 +7,9 @@ import requests
 import urllib
 import json
 try:
-    from .BaseAPI import BaseAPI
+    from .BaseAPI import BaseAPI, RadioOnlyStreamError
 except ImportError:
-    from BaseAPI import BaseAPI
+    from BaseAPI import BaseAPI, RadioOnlyStreamError
 try:
     from .abogus import ABogus
 except ImportError:
@@ -19,6 +19,26 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 
 logger = logging.getLogger(__name__)
+
+
+def is_radio_url(url) -> bool:
+    """是否为抖音 radio（语音直播/电台）线路地址。
+
+    实测（2026-12-19）：
+      · radio 线路：``http://pull-flv-l1.douyincdn.com/radio/stream-<id>_or4.flv``
+      · 视频线路：  ``http://pull-flv-l26.douyincdn.com/stage/stream-<id>_Stage0T000hd.flv``
+                    ``http://pull-flv-l1.douyincdn.com/stage/stream-<id>_or4.flv``（origin 档）
+
+    ⚠️ 只看路径段 ``/radio/``。**不要**用 ``_or4`` 后缀当判据：
+    ``_or4`` 是 origin 画质的正常后缀（2026-12-20 曾误过滤过 stage 的 origin flv，
+    导致接口只剩 hls/lls(.sdp)，ffmpeg 拿到 .sdp 直接 403）。
+    """
+    s = str(url or '')
+    try:
+        path = urllib.parse.urlparse(s).path
+    except ValueError:
+        path = s
+    return '/radio/' in path.lower()
 
 
 class douyin_utils():
@@ -189,6 +209,21 @@ class douyin(BaseAPI):
                     'stream_type': 'flv',
                     'stream_url': url[1],
                 }]
+
+        # ⚠️ 2026-12-20：过滤 radio（语音直播/电台）线路，只保留可录制的视频流。
+        #    2026-12-19 实测：房间切到语音直播后接口只给
+        #    ``pull-flv-l1.douyincdn.com/radio/stream-<id>_or4.flv`` ——
+        #    画面是 256x256 纯白占位视频轨 + AAC 音频，源站时钟只有实时 ~0.78x，
+        #    会被 0.8x 慢速熔断反复掐断（一夜 39 次告警、成品全是白底占位）。
+        #    全被过滤光时抛 RadioOnlyStreamError，由下载器按「跳过不录」处理。
+        radio_urls = [u for u in real_urls if is_radio_url(u['stream_url'])]
+        if radio_urls:
+            real_urls = [u for u in real_urls if not is_radio_url(u['stream_url'])]
+            if not real_urls:
+                raise RadioOnlyStreamError(
+                    f'抖音{self.web_rid}当前只有 radio 语音线路（{len(radio_urls)} 条），没有可录制的视频流')
+            logger.debug(
+                f'抖音{self.web_rid}忽略 {len(radio_urls)} 条 radio 语音线路，保留 {len(real_urls)} 条视频线路')
         return real_urls
     
     def get_stream_url(self, stream_type=None, **kwargs) -> str:

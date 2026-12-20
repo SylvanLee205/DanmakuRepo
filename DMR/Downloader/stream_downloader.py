@@ -12,6 +12,7 @@ from datetime import datetime
 from DMR.Downloader.Danmaku import DanmakuDownloader
 from DMR.Downloader.resguard import SegmentSwitch
 from DMR.LiveAPI import *
+from DMR.LiveAPI.BaseAPI import RadioOnlyStreamError
 from DMR.state import ArtifactKind, encode_video_info, make_artifact_key
 from DMR.utils import *
 
@@ -401,6 +402,17 @@ class StreamDownloadTask():
         self.segment_start_time = datetime.now()
         self.segment_id += 1
 
+    def _fetch_stream_url(self):
+        """取直播流地址。
+
+        若 start_helper 已预取（抖音专用：为了在发 livestart 之前就识别出
+        radio 语音线路），直接复用预取结果，不再重复请求接口。
+        抖音只有 radio 线路时抛 ``RadioOnlyStreamError``。
+        """
+        if '_prefetched_stream_url' in self.__dict__:
+            return self.__dict__.pop('_prefetched_stream_url')
+        return self.liveapi.GetStreamURL(**self.stream_option)
+
     def start_once(self):
         self.stoped = False
         
@@ -420,7 +432,7 @@ class StreamDownloadTask():
         self.segment_start_time = datetime.now()
         os.makedirs(self.output_dir,exist_ok=True)
         
-        stream_url = self.liveapi.GetStreamURL(**self.stream_option)
+        stream_url = self._fetch_stream_url()
         stream_request_header = self.liveapi.GetStreamHeader()
 
         # 抖音接口在风控/限流/房间状态异常时返回的结构里没有 stream_url，
@@ -669,6 +681,7 @@ class StreamDownloadTask():
 
         _attempt_started = 0.0      # 本轮尝试的开始时间（用于智能退避）
         _disk_warned = False        # 磁盘告急的提示是否已经打过（避免刷屏）
+        _radio_skipping = False     # 是否正因「只有 radio 语音线路」而跳过录制
         while self.loop:
             _oa = self._onair()
             if _oa is None:
@@ -714,6 +727,28 @@ class StreamDownloadTask():
             try:
                 stop_waited = 0
                 live_end = False
+                # ── 抖音 radio（语音直播/电台）线路：直接跳过不录（2026-12-20）──
+                # 房间切到语音直播后接口只给 radio 线路（256x256 纯白占位视频 +
+                # 音频、源站时钟 ~0.78x 实时）。旧逻辑会被 0.8x 慢速熔断掐成
+                # 「录 20 秒 → 断 → 重连」死循环，还会产出白底弹幕版。
+                # 在发 livestart 之前就判掉：不建场次、不发 liveerror，
+                # 每 start_check_interval 秒复查一次，等视频线路回来再录。
+                if self.plat == 'douyin':
+                    try:
+                        self._prefetched_stream_url = self.liveapi.GetStreamURL(**self.stream_option)
+                    except RadioOnlyStreamError as _e:
+                        if not _radio_skipping:
+                            self.logger.info(
+                                f'{self.taskname}: {_e} —— 跳过本次，不录制；'
+                                f'每 {start_check_interval} 秒复查一次是否有视频线路。')
+                            _radio_skipping = True
+                        else:
+                            self.logger.debug(f'{self.taskname}: 仍只有 radio 语音线路，继续跳过。')
+                        time.sleep(start_check_interval)
+                        continue
+                    if _radio_skipping:
+                        self.logger.info(f'{self.taskname}: 视频线路已恢复，开始录制。')
+                        _radio_skipping = False
                 self._pipeSend('livestart', '直播开始', dtype='str', data=self.sess_id)
                 _attempt_started = time.time()
                 self.start_once()
@@ -725,6 +760,18 @@ class StreamDownloadTask():
             except KeyboardInterrupt:
                 self.stop()
                 exit(0)
+            except RadioOnlyStreamError as e:
+                # 兜底：radio 线路若是在 start_once 里才被识别（例如没走预取），
+                # 同样按「跳过」处理，不报错、不进重连退避。
+                if not _radio_skipping:
+                    self.logger.info(
+                        f'{self.taskname}: {e} —— 跳过本次，不录制；'
+                        f'每 {start_check_interval} 秒复查一次是否有视频线路。')
+                    _radio_skipping = True
+                else:
+                    self.logger.debug(f'{self.taskname}: 仍只有 radio 语音线路，继续跳过。')
+                time.sleep(start_check_interval)
+                continue
             except Exception as e:
                 _attempt_secs = (time.time() - _attempt_started
                                  if _attempt_started else 0)
