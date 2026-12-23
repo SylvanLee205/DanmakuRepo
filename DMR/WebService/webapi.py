@@ -10,7 +10,7 @@ import sys
 import time
 import yaml
 import glob
-from flask import Flask, request, render_template, redirect, url_for, flash, session
+from flask import Flask, request, render_template, redirect, url_for, flash, session, send_from_directory
 from functools import wraps
 from datetime import datetime, timedelta
 
@@ -447,6 +447,19 @@ class WebApi:
         remember_days = max(1, min(remember_days, 3650))
         app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(days=remember_days)
         self.remember_days = remember_days
+
+        # 站点图标与 PWA manifest：必须**不要求登录**（未登录态的书签/favicon
+        # 请求也要能拿到图标，否则又退回黑色首字母占位块）。
+        @app.route('/favicon.ico')
+        def favicon_ico():
+            static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
+            return send_from_directory(static_dir, 'favicon.ico', mimetype='image/x-icon')
+
+        @app.route('/manifest.webmanifest')
+        def manifest_webmanifest():
+            static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
+            return send_from_directory(static_dir, 'manifest.webmanifest',
+                                       mimetype='application/manifest+json')
 
         @app.route('/login', methods=['GET', 'POST'])
         def login():

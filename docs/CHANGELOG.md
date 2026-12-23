@@ -8,6 +8,26 @@
 
 ---
 
+## 优化：WebUI 视觉改版（蓝色系）+ iPhone 桌面/书签图标（2026-12-24）
+
+**需求**：橙色强调不好看，整体性和美观度再优化；iPhone 书签与「添加到主屏幕」都是黑色 T 占位块，要显示图标。
+
+**视觉改版**（`DMR/WebService/static/style.css`）：
+- 配色改为深石板蓝底（`#0e131d` / 卡片 `#161d2b`）+ 蓝色主强调（`#5b8cff`）+ 青绿次强调（`#2dd4bf`），去掉橙色主色调；
+- 顶栏改为半透明毛玻璃吸顶，导航项改为胶囊样式并**高亮当前页**（`.nav-links a.active`），左上角加应用图标；
+- 卡片圆角统一 14px、细边框柔阴影；按钮改为蓝色渐变主按钮 + 深灰蓝次级按钮（修正 `background-image` 渐变盖色问题）；
+  输入框统一圆角与聚焦光圈；状态徽章、直播卡片、状态圆点、行式网格配色统一为青绿（在播/启用）；
+- 配置编辑页的橙色内联提示改为 `.note-info` 蓝色提示框；登录页加应用图标与渐变按钮。
+- 移动端那套 `data-label` 卡片化、`tr` 的 `border-box`、行网格列宽全部未动。
+
+**图标与主屏幕**（`DMR/WebService/static/`）：
+- 新增图标：`icon-180.png`（apple-touch-icon）、`icon-192.png`、`icon-512.png`（manifest/PWA）、`icon-64.png`（页头 logo）、
+  `icon-32.png`、`favicon.ico`（16/32/48 多尺寸）；`manifest.webmanifest`（`short_name: DMR`、`display: standalone`）。
+- `base.html` 与 `login.html` 都加：`rel="icon"`、`rel="apple-touch-icon"`、`rel="manifest"`、`apple-mobile-web-app-capable`、
+  `apple-mobile-web-app-title: DMR`、`theme-color` 等。
+- `webapi.py` 新增**不要求登录**的 `/favicon.ico` 与 `/manifest.webmanifest` 路由（图标与 static 文件同样公开可读）。
+- 新增 `unit_tests/test_webui_icons.py`（6 例），全量 890 例全绿；并用无头 Chrome 实测桌面/手机/登录截图确认。
+
 ## 新增：WebUI「控制台」页 —— 看终端输出 + 运行状态 + 一键优雅重启（2026-12-23）
 
 **需求**：DMR 跑在服务层（session 0，没有控制台窗口）时，也想在管理界面里看到终端在打什么、

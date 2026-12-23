@@ -1,57 +1,117 @@
 :root {
-    --bg-color: #121212;
-    --card-bg: #1e1e1e;
-    --text-color: #e0e0e0;
-    --accent-color: #ffae4b; /* Orange */
-    --secondary-color: #03dac6;
-    --border-color: #333;
+    --bg-color: #0e131d;
+    --card-bg: #161d2b;
+    --surface: #1c2536;
+    --surface-2: #222d42;
+    --text-color: #e6eaf2;
+    --accent-color: #5b8cff;          /* 主强调：蓝（替代原来的橙色） */
+    --accent-hover: #80a5ff;
+    --accent-soft: rgba(91, 140, 255, 0.15);
+    --secondary-color: #2dd4bf;       /* 次强调：青（表头/进度） */
+    --border-color: #263145;
+    --ok-color: #34d399;
+    --danger-color: #f87171;
 }
 
 body {
-    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-    background-color: var(--bg-color);
+    font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+                 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    background: linear-gradient(180deg, #0e131d 0%, #101726 100%);
     color: var(--text-color);
     margin: 0;
     padding: 0;
     line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
 }
 
 a { color: var(--accent-color); text-decoration: none; }
-a:hover { text-decoration: underline; }
+a:hover { color: var(--accent-hover); text-decoration: underline; }
 
 .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
 
 header {
-    background-color: var(--card-bg);
-    padding: 1rem 0;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.5);
-    margin-bottom: 2rem;
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background-color: rgba(14, 19, 29, 0.88);
+    backdrop-filter: saturate(150%) blur(12px);
+    -webkit-backdrop-filter: saturate(150%) blur(12px);
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--border-color);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+    margin-bottom: 1.5rem;
 }
 
 nav {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 16px;
     max-width: 1200px;
     margin: 0 auto;
     padding: 0 20px;
 }
 
-.nav-links a { margin-left: 20px; font-weight: bold; }
+.logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 1.2rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--text-color);
+}
+.logo-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    box-shadow: 0 3px 10px rgba(91, 140, 255, 0.35);
+    flex: 0 0 auto;
+}
+
+.nav-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+.nav-links a {
+    margin-left: 0;
+    margin-right: 0;
+    font-weight: 500;
+    font-size: 0.95em;
+    color: #aab6cb;
+    padding: 6px 12px;
+    border-radius: 999px;
+    transition: background-color .15s, color .15s;
+}
+.nav-links a:hover {
+    color: var(--text-color);
+    background-color: rgba(255, 255, 255, 0.06);
+    text-decoration: none;
+}
+.nav-links a.active {
+    color: var(--accent-color);
+    background-color: var(--accent-soft);
+    font-weight: 600;
+}
 
 .card {
     background-color: var(--card-bg);
-    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
     padding: 20px;
     margin-bottom: 20px;
-    box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 h1, h2, h3 { margin-top: 0; }
+.card h2 { font-size: 1.12rem; font-weight: 600; letter-spacing: 0.01em; }
 
 table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-th, td { text-align: left; padding: 12px; border-bottom: 1px solid var(--border-color); }
-th { color: var(--secondary-color); }
+th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border-color); }
+th { color: var(--secondary-color); font-size: 0.88em; font-weight: 600; background: rgba(45, 212, 191, 0.04); }
 
 /* 表格外层容器：宽屏时是普通块（无副作用），
    中等宽度（720~900px，比如平板竖屏、手机横屏）表格仍可能超出，
@@ -63,61 +123,91 @@ th { color: var(--secondary-color); }
 }
 
 input, textarea, select {
-    background-color: #2c2c2c;
+    background-color: var(--surface);
     border: 1px solid var(--border-color);
     color: var(--text-color);
-    padding: 8px;
-    border-radius: 4px;
+    padding: 9px 12px;
+    border-radius: 9px;
     width: 100%;
     box-sizing: border-box;
-    font-family: monospace;
+    font-family: inherit;
+    transition: border-color .15s, box-shadow .15s;
+}
+input:focus, textarea:focus, select:focus {
+    outline: none;
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+input.code, textarea {
+    font-family: Consolas, 'Cascadia Mono', monospace;
 }
 
 button {
-    background-color: var(--accent-color);
-    color: #000;
-    border: none;
+    background: linear-gradient(135deg, #5b8cff 0%, #4b78f5 100%);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     padding: 10px 20px;
-    border-radius: 4px;
+    border-radius: 10px;
     cursor: pointer;
-    font-weight: bold;
-    transition: opacity 0.2s;
+    font-weight: 600;
+    font-family: inherit;
+    transition: transform .08s, box-shadow .15s, filter .15s;
+    box-shadow: 0 4px 14px rgba(91, 140, 255, 0.28);
 }
 
-button:hover { opacity: 0.9; }
+button:hover {
+    filter: brightness(1.08);
+    box-shadow: 0 6px 18px rgba(91, 140, 255, 0.36);
+}
+button:active { transform: translateY(1px); }
 
-.btn-secondary { background-color: var(--secondary-color); }
+.btn-secondary {
+    background-color: var(--surface-2);
+    color: var(--text-color);
+    border-color: var(--border-color);
+    box-shadow: none;
+}
+.btn-secondary:hover {
+    filter: none;
+    border-color: rgba(91, 140, 255, 0.5);
+    background-color: #273350;
+    box-shadow: none;
+}
 
 /* 表格操作列里的小号按钮：桌面端不该占满一整行 */
 button.mini {
     padding: 4px 12px;
     font-size: 0.85em;
-    font-weight: normal;
-    background-color: #3a3a3a;
+    font-weight: 500;
+    background-color: var(--surface-2);
     color: var(--text-color);
     border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: none;
 }
-button.mini:hover { background-color: #4a4a4a; opacity: 1; }
+button.mini:hover { background-color: #2c3956; opacity: 1; box-shadow: none; }
 
 .status-badge {
-    padding: 4px 8px;
-    border-radius: 4px;
+    padding: 4px 10px;
+    border-radius: 999px;
     font-size: 0.8em;
-    font-weight: bold;
+    font-weight: 600;
     /* 徽章是「一个词」，绝不能折行 —— 窄列里折成两行会变成
        一个方块糊在那儿，这就是手机上「状态列显示很怪」的直接原因 */
     display: inline-block;
     white-space: nowrap;
     line-height: 1.4;
 }
-.status-running { background-color: #4caf50; color: white; }
-/* 「未开播 / 已停用」原来用纯黑 #000 打底，放在 #232323 的卡片上几乎没有
-   对比度，只剩一圈极暗的边框 —— 手机上看就是"一块看不懂的黑方块"。
-   改成深灰底 + 中灰字，既能看出是个标签，又保持"非活动"的视觉重量。 */
+.status-running {
+    background-color: rgba(52, 211, 153, 0.16);
+    color: #6ee7b7;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+}
+/* 「未开播 / 已停用」用深灰蓝底 + 中灰字，保持"非活动"的视觉重量 */
 .status-stopped {
-    background-color: #2f2f2f;
-    color: #a8a8a8;
-    border: 1px solid #454545;
+    background-color: var(--surface-2);
+    color: #93a0b4;
+    border: 1px solid #33405a;
 }
 
 /* 操作列（编辑/删除/停用…）：桌面端不折行，元素之间统一留白。
@@ -130,60 +220,77 @@ td.cell-actions a { text-decoration: none; }
     margin-bottom: 20px;
 }
 .flash-message {
-    padding: 10px;
-    border-radius: 4px;
+    padding: 12px 14px;
+    border-radius: 10px;
     margin-bottom: 10px;
+    border: 1px solid transparent;
 }
-.flash-success { background-color: rgba(76, 175, 80, 0.2); border: 1px solid #4caf50; }
-.flash-error { background-color: rgba(244, 67, 54, 0.2); border: 1px solid #f44336; }
+.flash-success { background-color: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.4); color: #a7f3d0; }
+.flash-error { background-color: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.4); color: #fecaca; }
 
 /* Login Page Specific Styles */
 .login-body {
     display: flex;
     justify-content: center;
     align-items: center;
-    height: 100vh;
+    min-height: 100vh;
+    box-sizing: border-box;
+    padding: 20px;
 }
 
 .login-card {
     background-color: var(--card-bg);
-    padding: 40px;
-    border-radius: 8px;
-    box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+    border: 1px solid var(--border-color);
+    padding: 36px 34px;
+    border-radius: 20px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
     width: 100%;
     max-width: 400px;
 }
 
 .login-card h2 {
     text-align: center;
-    color: var(--accent-color);
-    margin-bottom: 30px;
+    color: var(--text-color);
+    margin-bottom: 26px;
+    font-size: 1.3rem;
+}
+
+.login-logo {
+    display: block;
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 14px;
+    border-radius: 18px;
+    box-shadow: 0 10px 26px rgba(91, 140, 255, 0.38);
 }
 
 .login-card input {
     width: 100%;
-    padding: 12px;
-    margin-bottom: 20px;
-    background-color: #2c2c2c;
+    padding: 13px 14px;
+    margin-bottom: 16px;
+    font-size: 16px;
+    background-color: var(--surface);
     border: 1px solid var(--border-color);
-    color: white;
-    border-radius: 4px;
+    color: var(--text-color);
+    border-radius: 10px;
     box-sizing: border-box;
+    font-family: inherit;
 }
 
 .login-card button {
     width: 100%;
-    padding: 12px;
-    background-color: var(--accent-color);
+    padding: 13px;
+    background: linear-gradient(135deg, #5b8cff 0%, #4b78f5 100%);
     border: none;
-    color: black;
-    font-weight: bold;
-    border-radius: 4px;
+    color: #ffffff;
+    font-weight: 600;
+    border-radius: 10px;
     cursor: pointer;
+    box-shadow: 0 6px 20px rgba(91, 140, 255, 0.32);
 }
 
 .login-error {
-    color: #f44336;
+    color: #f87171;
     text-align: center;
     margin-bottom: 20px;
 }
@@ -229,14 +336,14 @@ td.cell-actions a { text-decoration: none; }
     flex-wrap: wrap;
 }
 .count-pill {
-    font-size: 0.55em;
-    font-weight: normal;
+    font-size: 0.6em;
+    font-weight: 500;
     letter-spacing: 0.02em;
-    background: #2f2f2f;
-    border: 1px solid #454545;
-    color: #c9c9c9;
+    background: var(--surface-2);
+    border: 1px solid var(--border-color);
+    color: #b6c2d6;
     border-radius: 999px;
-    padding: 3px 10px;
+    padding: 3px 11px;
     vertical-align: middle;
 }
 
@@ -248,18 +355,20 @@ td.cell-actions a { text-decoration: none; }
 }
 
 .live-item {
-    background: #232323;
+    background: var(--surface);
     border: 1px solid var(--border-color);
     /* 左侧色条是「状态」最快的读法：绿=正在录，灰=未开播 */
-    border-left: 3px solid #3a3a3a;
-    border-radius: 8px;
-    padding: 8px 12px;
+    border-left: 3px solid #33405a;
+    border-radius: 11px;
+    padding: 10px 13px;
+    transition: border-color .15s, background-color .15s;
 }
+.live-item:hover { border-color: rgba(91, 140, 255, 0.35); }
 .live-item.is-live {
-    border-left-color: #4caf50;
+    border-left-color: #34d399;
     /* 正在录的那几张给一点极淡的绿底，扫一眼就能从一列里跳出来。
-       透明度压到 0.06 —— 再浓就会把名字的可读性拖下去。 */
-    background: linear-gradient(90deg, rgba(76, 175, 80, 0.08), #232323 60%);
+       透明度压到 0.07 —— 再浓就会把名字的可读性拖下去。 */
+    background: linear-gradient(90deg, rgba(52, 211, 153, 0.09), var(--surface) 65%);
 }
 
 .live-top {
@@ -285,7 +394,7 @@ td.cell-actions a { text-decoration: none; }
 }
 .live-dur {
     font-variant-numeric: tabular-nums;
-    color: #c9c9c9;
+    color: #c7d2e4;
 }
 .live-ago { color: #7d7d7d; }
 /* 直播间链接贴到卡片右下角。进网格后卡片只有 ~300px 宽，
@@ -311,10 +420,10 @@ td.cell-actions a { text-decoration: none; }
     flex: 0 0 auto;
 }
 /* 正在录：实心绿点 + 一圈淡光晕（像呼吸灯，但用静态实现） */
-.live-state-on { color: #7ed47f; }
+.live-state-on { color: #6ee7b7; }
 .live-state-on .dot {
-    background: #4caf50;
-    box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.18);
+    background: #34d399;
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
 }
 /* 未开播：灰色空心点，视觉重量明显轻一档 */
 .live-state-off { color: #7d7d7d; }
@@ -407,8 +516,8 @@ td.cell-actions a { text-decoration: none; }
     border-left: 3px solid transparent;
 }
 .row:last-child { border-bottom: none; }
-.row.is-on { border-left-color: #4caf50; }
-.row.is-off { border-left-color: #3a3a3a; }
+.row.is-on { border-left-color: #34d399; }
+.row.is-off { border-left-color: #33405a; }
 .row.is-off .c-name { color: #9a9a9a; }
 
 .row-head {
@@ -425,7 +534,7 @@ td.cell-actions a { text-decoration: none; }
 .c-file { font-size: 0.85em; min-width: 0; overflow-wrap: anywhere; }
 .c-name { min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .c-warn { display: block; font-size: 0.78em; color: #ff6b6b; margin-top: 3px; width: 100%; }
-.c-warn br + * { color: #c96; }
+.c-warn br + * { color: #a8b6cc; }
 .c-rid { font-size: 0.9em; min-width: 0; overflow-wrap: anywhere; }
 .c-urlnote { font-size: 0.8em; color: #888; }
 .c-none { color: #666; }
@@ -447,8 +556,8 @@ td.cell-actions a { text-decoration: none; }
     height: 7px;
     border-radius: 50%;
     flex: 0 0 auto;
-    background: #4caf50;
-    box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.15);
+    background: #34d399;
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.16);
 }
 .is-off .state-dot,
 .state-dot.is-off {
@@ -762,3 +871,82 @@ td.cell-actions a { text-decoration: none; }
     .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .console-out { height: 52vh; font-size: 12px; }
 }
+
+/* ── 2026-12-23 视觉统一收尾（蓝色系） ────────────────────────────
+   只改配色/圆角/字重，不改布局尺寸 —— 移动端那套 data-label 卡片化、
+   tr 的 border-box、row 的列宽一个都不碰。 */
+textarea { font-family: Consolas, 'Cascadia Mono', monospace; font-size: 13px; }
+.login-tip { color: #8a97ad; }
+.login-tip code { color: var(--accent-hover); }
+td.cell-actions a { color: var(--accent-color); }
+.c-actions .danger { color: var(--danger-color); }
+
+.rt-item {
+    background: var(--surface);
+    border-color: var(--border-color);
+}
+.rt-v { color: var(--text-color); font-weight: 600; }
+.mini-select {
+    background-color: var(--surface);
+    color: var(--text-color);
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+}
+.btn-danger-soft {
+    background-color: rgba(248, 113, 113, 0.12);
+    color: #fca5a5;
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    border-radius: 10px;
+    box-shadow: none;
+}
+.btn-danger-soft:hover {
+    filter: none;
+    background-color: rgba(248, 113, 113, 0.22);
+    box-shadow: none;
+}
+.console-wrap {
+    background: #0a0f19;
+    border-color: var(--border-color);
+    border-radius: 10px;
+}
+.c-log-info { color: #cbd5e1; }
+.c-log-progress { color: #2dd4bf; }
+.c-log-warning { color: #fbbf24; }
+.c-log-error, .c-log-critical { color: #f87171; }
+.run-badge-on { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
+.run-badge-on .dot { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2); }
+
+@media (max-width: 720px) {
+    nav { gap: 8px; }
+    .nav-links { gap: 6px; }
+    .nav-links a { margin-left: 0; margin-right: 0; padding: 5px 11px; font-size: 0.92em; }
+    .logo { font-size: 1.05rem; }
+    .card table tr { background: var(--surface); border-radius: 11px; }
+    .row { background: var(--surface); }
+}
+
+/* 信息提示框（配置页替代原来的橙色内联框） */
+.note-info {
+    background-color: rgba(91, 140, 255, 0.12);
+    border: 1px solid rgba(91, 140, 255, 0.35);
+    color: #b8d0ff;
+    padding: 12px 14px;
+    border-radius: 10px;
+    margin-bottom: 20px;
+}
+
+/* 修复：button 主样式用的是 background 渐变（background-image），
+   子类只改 background-color 盖不住渐变层 —— 必须 background-image: none。 */
+.btn-secondary, .btn-danger-soft, button.mini { background-image: none; }
+.btn-danger-soft:hover, .btn-secondary:hover, button.mini:hover { background-image: none; }
+
+/* 控制台运行状态：数值 8 项 = 4 列两行整整齐齐；底部 3 项一行排开 */
+.rt-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.rt-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 18px; margin-top: 10px; }
+.rt-item { justify-content: space-between; }
+
+@media (max-width: 720px) {
+    .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rt-grid-3 { grid-template-columns: 1fr; gap: 8px; margin-top: 8px; }
+}
+#rt-ver { white-space: pre-line; font-size: 0.92em; }

@@ -2,21 +2,36 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>DanmakuRender 5</title>
+    {# 图标与 iOS「添加到主屏幕」：没有 apple-touch-icon / favicon 时，
+       iOS 书签和桌面图标会显示一个黑色的首字母占位块（用户反馈的黑色 T）。 #}
+    <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="any">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icon-32.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icon-180.png') }}">
+    <link rel="manifest" href="{{ url_for('manifest_webmanifest') }}">
+    <meta name="theme-color" content="#0e131d">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="DMR">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+    {% set ep = request.endpoint %}
     <header>
         <nav>
-            <div class="logo" style="font-size: 1.5rem; font-weight: bold; color: var(--accent-color);">DanmakuRender 5</div>
+            <div class="logo">
+                <img class="logo-icon" src="{{ url_for('static', filename='icon-64.png') }}" alt="">
+                <span>DanmakuRender 5</span>
+            </div>
             <div class="nav-links">
-                <a href="{{ url_for('index') }}">概况</a>
-                <a href="{{ url_for('console_page') }}">控制台</a>
-                <a href="{{ url_for('tasks_page') }}">任务</a>
-                <a href="{{ url_for('tasks_manage') }}">管理</a>
-                <a href="{{ url_for('add_room') }}">加主播</a>
-                <a href="{{ url_for('config_list') }}">配置</a>
+                <a href="{{ url_for('index') }}" class="{{ 'active' if ep == 'index' else '' }}">概况</a>
+                <a href="{{ url_for('console_page') }}" class="{{ 'active' if ep == 'console_page' else '' }}">控制台</a>
+                <a href="{{ url_for('tasks_page') }}" class="{{ 'active' if ep == 'tasks_page' else '' }}">任务</a>
+                <a href="{{ url_for('tasks_manage') }}" class="{{ 'active' if ep in ('tasks_manage', 'task_disable', 'task_enable', 'task_remove') else '' }}">管理</a>
+                <a href="{{ url_for('add_room') }}" class="{{ 'active' if ep == 'add_room' else '' }}">加主播</a>
+                <a href="{{ url_for('config_list') }}" class="{{ 'active' if ep in ('config_list', 'config_create', 'config_edit', 'config_delete') else '' }}">配置</a>
                 <a href="{{ url_for('logout') }}" style="color: #ff6b6b;">退出</a>
             </div>
         </nav>

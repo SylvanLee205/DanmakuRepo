@@ -28,9 +28,11 @@
         <div class="rt-item"><span class="rt-k">正在录制</span><span class="rt-v" id="rt-rec">—</span></div>
         <div class="rt-item"><span class="rt-k">渲染 / 上传队列</span><span class="rt-v" id="rt-queue">—</span></div>
         <div class="rt-item"><span class="rt-k">失败渲染 / 失败上传</span><span class="rt-v" id="rt-fail">—</span></div>
-        <div class="rt-item rt-wide"><span class="rt-k">当前日志</span><span class="rt-v" id="rt-log">—</span></div>
+    </div>
+    <div class="rt-grid-3">
+        <div class="rt-item"><span class="rt-k">当前日志</span><span class="rt-v" id="rt-log">—</span></div>
         <div class="rt-item"><span class="rt-k">日志最后写入</span><span class="rt-v" id="rt-logage">—</span></div>
-        <div class="rt-item rt-wide"><span class="rt-k">上次心跳</span><span class="rt-v" id="rt-hb">—</span></div>
+        <div class="rt-item"><span class="rt-k">上次心跳</span><span class="rt-v" id="rt-hb">—</span></div>
     </div>
     <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
 </div>
@@ -112,7 +114,7 @@
         $('rt-pid').textContent = s.pid;
         $('rt-uptime').textContent = s.uptime_text || fmtAge(s.uptime_seconds);
         $('rt-boot').textContent = fmtTime(s.boot_time);
-        $('rt-ver').textContent = (s.version || '未知版本') + ' / ' + (s.hostname || '—');
+        $('rt-ver').textContent = (s.version || '未知版本') + '\n' + (s.hostname || '—');
         $('rt-mem').textContent = s.memory_mb != null ? s.memory_mb + ' MB' : '—';
         var c = s.counts || {};
         $('rt-rec').textContent = (c.recording || 0) + ' 路';
