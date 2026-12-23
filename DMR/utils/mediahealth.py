@@ -79,6 +79,60 @@ def is_bad(stats: dict, mb_errors: int = DEFAULT_MB_ERRORS,
             or stats.get('concealed', 0) >= conceal_macroblocks)
 
 
+#: 整片顺序解码复核的宏块错误阈值（只在分段取样判坏之后才跑，见
+#: ``dmrender._probe_source_health``）。
+#:
+#: 为什么要复核（2026-12-23 城堡为爱守着秘密 19:56 实测）：分段取样用 ``-ss`` 跳转，
+#: 遇到时间戳有回跳的 TS（抖音推流抖动/重开播，解码时刷大量
+#: "non monotonically increasing dts"），seek 可能落错位置，把好文件误报成
+#: "末尾宏块错误 23 次"。同一文件从头到尾顺序解码：全片只有 1.4 秒里 21 次宏块错误、
+#: 0 掩盖，其余 46 分钟零错误。所以取样判坏不直接判死：全片累计也明显坏
+#: （错误 ≥ 60 次，或掩盖 ≥ 3 帧）才判失败。真正废掉的流（vvu）是几百次/分钟 + 重度掩盖，
+#: 离 60 差得远。
+FULL_MB_ERRORS = 60
+
+
+def probe_full_decode_errors(ffmpeg: str, path: str, timeout: int = 300) -> dict:
+    """从头到尾顺序解码整个文件并统计错误（不做 seek，不受时间戳回跳影响）。
+
+    返回结构与 :func:`probe_decode_errors` 相同。耗时约等于解码全片
+    （46 分钟 1088x1920 的抖音 TS 实测约 50 秒），只应在复核嫌疑文件时调用。
+    """
+    result = {'mb_errors': 0, 'concealed': 0, 'conceal_ratio': 0.0, 'lines': 0,
+              'timed_out': False, 'error': ''}
+    if not ffmpeg or not path:
+        result['error'] = 'no ffmpeg/path'
+        return result
+    cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-i', path, '-an', '-f', 'null', '-']
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              errors='ignore', timeout=timeout)
+        err = proc.stderr or ''
+    except subprocess.TimeoutExpired:
+        result['timed_out'] = True
+        result['error'] = 'timeout'
+        return result
+    except Exception as e:                      # noqa: BLE001 - 体检不能影响主流程
+        result['error'] = str(e)
+        return result
+
+    result['mb_errors'] = len(_RE_MB_ERROR.findall(err))
+    concealed = sum(int(x) for x in _RE_CONCEAL.findall(err))
+    result['concealed'] = concealed
+    result['conceal_ratio'] = concealed / _MACROBLOCKS_PER_FRAME if concealed else 0.0
+    result['lines'] = len([x for x in err.splitlines() if x.strip()])
+    return result
+
+
+def is_bad_full(stats: dict, mb_errors: int = FULL_MB_ERRORS,
+                conceal_macroblocks: int = DEFAULT_CONCEAL_MACROBLOCKS) -> bool:
+    """整片顺序解码的判坏阈值（比 30 秒取样的 ``is_bad`` 宽，见 ``FULL_MB_ERRORS``）。"""
+    if stats.get('timed_out'):
+        return False
+    return (stats.get('mb_errors', 0) >= mb_errors
+            or stats.get('concealed', 0) >= conceal_macroblocks)
+
+
 def describe(stats: dict) -> str:
     return (f"宏块错误 {stats.get('mb_errors', 0)} 次，"
             f"累计掩盖 {stats.get('concealed', 0)} 个宏块")

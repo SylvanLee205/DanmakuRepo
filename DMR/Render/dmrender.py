@@ -11,13 +11,17 @@ from os.path import exists, splitext
 from DMR.utils import *
 from DMR.utils.mediahealth import describe as describe_health
 from DMR.utils.mediahealth import is_bad as health_is_bad
+from DMR.utils.mediahealth import is_bad_full as health_is_bad_full
 from DMR.utils.mediahealth import probe_decode_errors
+from DMR.utils.mediahealth import probe_full_decode_errors
 
 # 渲染前体检：解码开头这么多秒 + 中段这么多秒。只取两段是为了控制成本 ——
 # 整段扫一遍要十几分钟，而"明显坏掉"的源在开头几秒就能看出来。
 HEALTH_HEAD_SECONDS = 40
 HEALTH_MID_SECONDS = 30
 HEALTH_TIMEOUT_SECONDS = 180
+# 分段取样判坏后的「整片顺序解码复核」超时。46 分钟 1088x1920 实测 ~50 秒，给足余量。
+HEALTH_FULL_TIMEOUT_SECONDS = 300
 
 #: 自动 GOP 允许的最长关键帧间隔（秒）。
 #:
@@ -343,22 +347,47 @@ class DmRender(BaseRender):
             duration = FFprobe.get_media_duration(video) or 0.0
         except Exception:
             duration = 0.0
+
+        # 中段 / 末尾取样（-ss 跳转）。⚠️ 2026-12-23：取样判坏**不能直接判死** ——
+        # 时间戳有回跳的 TS（抖音推流抖动/重开播）会让 -ss 落错位置，把好文件误报成
+        # "末尾宏块错误 23 次"（城堡为爱守着秘密 19:56：顺序解码全片只有 1.4 秒
+        # 21 次错误、0 掩盖）。先记下取样结论，用整片顺序解码复核后再定。
+        sample_bad = ''
         if duration > 600:
             mid = probe_decode_errors(self.ffmpeg, video, seconds=HEALTH_MID_SECONDS,
                                       timeout=HEALTH_TIMEOUT_SECONDS,
                                       seek=duration * 0.5)
             if not mid.get('error') and health_is_bad(mid):
-                return False, f'中段{describe_health(mid)}'
+                sample_bad = f'中段{describe_health(mid)}'
         # 末尾单独抽一次：断流/重连失败的残片几乎总在分段尾部，
         # 实测鱼子 11-27 23:47 就是这样 —— 开头和中段都干净，尾部有
         # "concealing 2550 DC" 的整帧损坏。
-        if duration > HEALTH_HEAD_SECONDS + HEALTH_MID_SECONDS + 60:
+        if not sample_bad and duration > HEALTH_HEAD_SECONDS + HEALTH_MID_SECONDS + 60:
             tail_seek = max(0.0, duration - HEALTH_MID_SECONDS - 10)
             tail = probe_decode_errors(self.ffmpeg, video, seconds=HEALTH_MID_SECONDS,
                                        timeout=HEALTH_TIMEOUT_SECONDS,
                                        seek=tail_seek)
             if not tail.get('error') and health_is_bad(tail):
-                return False, f'末尾{describe_health(tail)}'
+                sample_bad = f'末尾{describe_health(tail)}'
+        if not sample_bad:
+            return True, ''
+
+        full = probe_full_decode_errors(self.ffmpeg, video,
+                                        timeout=HEALTH_FULL_TIMEOUT_SECONDS)
+        if health_is_bad_full(full):
+            return False, (f'全片顺序解码{describe_health(full)}'
+                           f'（{duration:.0f} 秒；取样：{sample_bad}）')
+        if full.get('timed_out'):
+            self.logger.warning(
+                f'源体检取样报「{sample_bad}」，整片顺序解码复核超时，不据此判死，放行：{video}')
+            return True, ''
+        if full.get('error'):
+            # 复核跑不起来（非超时）：保守处理，仍按取样结论判失败（原行为）
+            self.logger.warning(f'源体检整片复核失败（{full["error"]}），仍按取样结论处理：{video}')
+            return False, sample_bad
+        self.logger.info(
+            f'源体检取样报「{sample_bad}」，整片顺序解码复核干净'
+            f'（{describe_health(full)}，{duration:.0f} 秒）—— 判为 seek 假阳性，放行渲染：{video}')
         return True, ''
 
     def _remove_quietly(self, path: str) -> None:
