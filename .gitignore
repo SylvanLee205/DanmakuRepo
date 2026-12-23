@@ -37,8 +37,8 @@ rclone.conf
 *.xml
 *.png
 # 例外：WebUI 的图标（favicon / apple-touch-icon / PWA）必须入库 —— 被 *.png 吞掉
-# 会让干净克隆与公开树丢图标（2026-12-24 实踩）
-!DMR/WebService/static/icon-*.png
+# 会让干净克隆与公开树丢图标（2026-12-24 实踩）。图标统一放在 static/appicon/ 下。
+!DMR/WebService/static/appicon/*.png
 *.jpg
 
 # 日志与备份

@@ -16,7 +16,7 @@
 body {
     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC',
                  'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
-    background: linear-gradient(180deg, #0e131d 0%, #101726 100%);
+    background-color: #0b0d13;
     color: var(--text-color);
     margin: 0;
     padding: 0;
@@ -143,7 +143,7 @@ input.code, textarea {
 }
 
 button {
-    background: linear-gradient(135deg, #5b8cff 0%, #4b78f5 100%);
+    background-color: #6366f1;
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.08);
     padding: 10px 20px;
@@ -261,7 +261,7 @@ td.cell-actions a { text-decoration: none; }
     height: 72px;
     margin: 0 auto 14px;
     border-radius: 18px;
-    box-shadow: 0 10px 26px rgba(91, 140, 255, 0.38);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 
 .login-card input {
@@ -280,7 +280,7 @@ td.cell-actions a { text-decoration: none; }
 .login-card button {
     width: 100%;
     padding: 13px;
-    background: linear-gradient(135deg, #5b8cff 0%, #4b78f5 100%);
+    background-color: #6366f1;
     border: none;
     color: #ffffff;
     font-weight: 600;
@@ -368,7 +368,7 @@ td.cell-actions a { text-decoration: none; }
     border-left-color: #34d399;
     /* 正在录的那几张给一点极淡的绿底，扫一眼就能从一列里跳出来。
        透明度压到 0.07 —— 再浓就会把名字的可读性拖下去。 */
-    background: linear-gradient(90deg, rgba(52, 211, 153, 0.09), var(--surface) 65%);
+    background: #15262b;
 }
 
 .live-top {
@@ -977,7 +977,6 @@ body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
                  'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
     background-color: #0b0d13;
-    background-image: radial-gradient(1200px 500px at 15% -10%, rgba(99, 102, 241, 0.09), transparent 60%);
     font-size: 14.5px;
 }
 .container { padding-top: 24px; }
@@ -1072,7 +1071,7 @@ th, td { border-bottom-color: rgba(255, 255, 255, 0.055); }
 .count-pill { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.08); color: #9aa3b5; font-size: 0.65em; }
 .live-item { background: #151924; border-color: rgba(255, 255, 255, 0.06); border-left: 3px solid rgba(255, 255, 255, 0.08); border-radius: 10px; }
 .live-item:hover { border-color: rgba(99, 102, 241, 0.3); border-left-color: rgba(255, 255, 255, 0.12); }
-.live-item.is-live { border-left-color: #10b981; background: linear-gradient(90deg, rgba(16, 185, 129, 0.08), #151924 60%); }
+.live-item.is-live { border-left-color: #10b981; background: #15262b; }
 .live-state-on { color: #34d399; }
 .live-state-on .dot { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
 .live-dur { color: #cbd5e1; font-variant-numeric: tabular-nums; }
@@ -1080,19 +1079,19 @@ th, td { border-bottom-color: rgba(255, 255, 255, 0.055); }
 
 /* 任务管理「启用/停用」：靛蓝胶囊 + 文字，和绿色「录制中」完全分开 */
 .row { border-bottom-color: rgba(255, 255, 255, 0.055); }
-.row.is-on { border-left-color: rgba(99, 102, 241, 0.55); }
+.row.is-on { border-left-color: rgba(148, 163, 184, 0.4); }
 .row.is-off { border-left-color: rgba(255, 255, 255, 0.06); }
 .row-head { color: #8b95a8; font-size: 12px; font-weight: 600; }
 .row:hover:not(.row-head) { background: rgba(255, 255, 255, 0.02); }
-.state-dot { background: #818cf8; box-shadow: none; width: 6px; height: 6px; }
-.is-off .state-dot, .state-dot.is-off { border-color: #64748b; background: transparent; box-shadow: none; }
+.state-dot { background: #94a3b8; box-shadow: none; width: 6px; height: 6px; }
+.is-off .state-dot, .state-dot.is-off { border-color: #475569; background: transparent; box-shadow: none; }
 .task-tag {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 2px 9px; border-radius: 6px; font-size: 12px; font-weight: 500;
     white-space: nowrap; line-height: 1.6; flex: 0 0 auto;
 }
-.task-tag.is-on { background: rgba(99, 102, 241, 0.14); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.28); }
-.task-tag.is-off { background: rgba(255, 255, 255, 0.035); color: #7d879b; border: 1px solid rgba(255, 255, 255, 0.07); }
+.task-tag.is-on { background: rgba(148, 163, 184, 0.13); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.24); }
+.task-tag.is-off { background: rgba(255, 255, 255, 0.025); color: #64748b; border: 1px solid rgba(255, 255, 255, 0.06); }
 .legend { color: #7d879b; gap: 10px; flex-wrap: wrap; align-items: center; }
 .legend-note { margin-left: 4px; color: #6b7688; }
 
@@ -1122,6 +1121,6 @@ th, td { border-bottom-color: rgba(255, 255, 255, 0.055); }
     .nav-links a { font-size: 13px; padding: 5px 10px; }
     .card table tr { background: #151924; border-color: rgba(255, 255, 255, 0.06); border-left: 3px solid rgba(255, 255, 255, 0.12); }
     .row { background: #151924; border-radius: 10px; }
-    .row.is-on { border-left-color: rgba(99, 102, 241, 0.55); }
+    .row.is-on { border-left-color: rgba(148, 163, 184, 0.4); }
     .row.is-off { border-left-color: rgba(255, 255, 255, 0.06); }
 }

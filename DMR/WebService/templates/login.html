@@ -4,9 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>登录 - DanmakuRender 5</title>
-    <link rel="icon" href="{{ url_for('static', filename='favicon.ico', v='4') }}" sizes="any">
-    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icon-32.png', v='4') }}">
-    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icon-180.png', v='4') }}">
+    <link rel="icon" href="{{ url_for('static', filename='appicon/favicon.ico') }}" sizes="any">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='appicon/icon-32.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='appicon/icon-180.png') }}">
     <link rel="manifest" href="{{ url_for('manifest_webmanifest') }}">
     <meta name="theme-color" content="#0e131d">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -17,7 +17,7 @@
 </head>
 <body class="login-body">
     <div class="login-card">
-        <img class="login-logo" src="{{ url_for('static', filename='icon-180.png', v='4') }}" alt="">
+        <img class="login-logo" src="{{ url_for('static', filename='appicon/icon-180.png') }}" alt="">
         <h2>DanmakuRender 5</h2>
         {% if error %}
         <div class="login-error">{{ error }}</div>

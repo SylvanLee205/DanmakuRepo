@@ -67,12 +67,12 @@ class WebUiIconsThemeTestCase(unittest.TestCase):
     def test_apple_touch_icon_and_sizes(self):
         for name, size in (('icon-180.png', 180), ('icon-192.png', 192), ('icon-512.png', 512),
                            ('icon-64.png', 64), ('icon-32.png', 32)):
-            r = self.client.get(f'/static/{name}')
+            r = self.client.get(f'/static/appicon/{name}')
             self.assertEqual(r.status_code, 200, name)
             im = Image.open(io.BytesIO(r.data))
             self.assertEqual(im.size, (size, size), name)
         # apple-touch-icon 必须不透明（iOS 会套圆角遮罩，透明角会露底）
-        im = Image.open(io.BytesIO(self.client.get('/static/icon-180.png').data))
+        im = Image.open(io.BytesIO(self.client.get('/static/appicon/icon-180.png').data))
         self.assertIn(im.mode, ('RGB', 'P'))
 
     def test_login_and_base_head_have_apple_meta_and_touch_icon(self):
@@ -96,13 +96,27 @@ class WebUiIconsThemeTestCase(unittest.TestCase):
         h2 = self.client.get('/').get_data(as_text=True)
         self.assertIn('href="/" class="active"', h2.replace('  ', ' '))
 
-    def test_theme_uses_blue_not_orange(self):
+    def test_theme_uses_indigo_flat_no_gradient(self):
         css = self.client.get('/static/style.css').get_data(as_text=True)
-        self.assertNotIn('#ffae4b', css)
-        self.assertIn('--accent-color: #5b8cff', css)
+        self.assertNotIn('#ffae4b', css)                 # 旧橙色已移除
+        self.assertIn('--accent-color: #6366f1', css)    # 靛蓝主色
+        self.assertNotIn('gradient(', css)               # 扁平化：全站不用渐变
+        # 任务管理「已启用」用中性石板灰，不再占用主色靛蓝（主色留给按钮/链接/选中态）
+        start = css.index('.task-tag.is-on {')
+        block = css[start:css.index('}', start)]
+        self.assertNotIn('99, 102, 241', block)
         # 既有移动端关键规则仍在
         self.assertIn('white-space: nowrap', css)
         self.assertIn('minmax(0, 18em) minmax(0, 1fr) auto', css)
+
+    def test_icons_live_under_versioned_path(self):
+        """图标放在 static/appicon/ 下：换图标就换路径，绕开浏览器按 URL 缓存的 favicon。"""
+        self.assertEqual(self.client.get('/favicon.ico').headers.get('Cache-Control'), 'no-store, max-age=0')
+        r = self.client.get('/static/appicon/icon-180.png')
+        self.assertEqual(r.status_code, 200)
+        html = self.client.get('/login').get_data(as_text=True)
+        self.assertIn('appicon/icon-180.png', html)
+        self.assertIn('appicon/favicon.ico', html)
 
 
 if __name__ == '__main__':

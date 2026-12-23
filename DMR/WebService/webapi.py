@@ -450,16 +450,25 @@ class WebApi:
 
         # 站点图标与 PWA manifest：必须**不要求登录**（未登录态的书签/favicon
         # 请求也要能拿到图标，否则又退回黑色首字母占位块）。
+        # ⚠️ 2026-12-24：图标挪到 static/appicon/ 子目录 + 响应加 no-store ——
+        # 浏览器（尤其 Safari）按 URL 路径缓存 favicon，改图标但 URL 不变时
+        # 标签页会一直显示旧图标。换图标就换路径（appicon → appicon2 …）。
+        def _appicon_dir():
+            return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                'static', 'appicon')
+
         @app.route('/favicon.ico')
         def favicon_ico():
-            static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
-            return send_from_directory(static_dir, 'favicon.ico', mimetype='image/x-icon')
+            resp = send_from_directory(_appicon_dir(), 'favicon.ico', mimetype='image/x-icon')
+            resp.headers['Cache-Control'] = 'no-store, max-age=0'
+            return resp
 
         @app.route('/manifest.webmanifest')
         def manifest_webmanifest():
-            static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
-            return send_from_directory(static_dir, 'manifest.webmanifest',
+            resp = send_from_directory(_appicon_dir(), 'manifest.webmanifest',
                                        mimetype='application/manifest+json')
+            resp.headers['Cache-Control'] = 'no-store, max-age=0'
+            return resp
 
         @app.route('/login', methods=['GET', 'POST'])
         def login():
