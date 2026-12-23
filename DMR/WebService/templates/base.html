@@ -6,9 +6,9 @@
     <title>DanmakuRender 5</title>
     {# 图标与 iOS「添加到主屏幕」：没有 apple-touch-icon / favicon 时，
        iOS 书签和桌面图标会显示一个黑色的首字母占位块（用户反馈的黑色 T）。 #}
-    <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" sizes="any">
-    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icon-32.png') }}">
-    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icon-180.png') }}">
+    <link rel="icon" href="{{ url_for('static', filename='favicon.ico', v='4') }}" sizes="any">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='icon-32.png', v='4') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='icon-180.png', v='4') }}">
     <link rel="manifest" href="{{ url_for('manifest_webmanifest') }}">
     <meta name="theme-color" content="#0e131d">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -22,7 +22,7 @@
     <header>
         <nav>
             <div class="logo">
-                <img class="logo-icon" src="{{ url_for('static', filename='icon-64.png') }}" alt="">
+                <img class="logo-icon" src="{{ url_for('static', filename='icon-64.png', v='4') }}" alt="">
                 <span>DanmakuRender 5</span>
             </div>
             <div class="nav-links">

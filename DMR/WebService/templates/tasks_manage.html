@@ -60,7 +60,7 @@
              data-search="{{ (r.taskname ~ ' ' ~ r.rid)|lower }}"
              data-disabled="{{ 1 if r.disabled else 0 }}">
             <span class="c-name">
-                <span class="state-dot" title="{{ '已停用' if r.disabled else '启用中' }}"></span>
+                <span class="task-tag {{ 'is-off' if r.disabled else 'is-on' }}" title="{{ '配置已停用' if r.disabled else '配置已启用（不代表正在直播）' }}"><span class="state-dot"></span>{{ '已停用' if r.disabled else '已启用' }}</span>
                 {{ r.taskname }}
                 {% if r.broken %}
                 <span class="c-warn">
@@ -98,8 +98,9 @@
     </div>
 
     <p class="legend">
-        <span class="state-dot is-on"></span> 启用中
-        <span class="state-dot is-off"></span> 已停用
+        <span class="task-tag is-on"><span class="state-dot"></span>已启用</span>
+        <span class="task-tag is-off"><span class="state-dot"></span>已停用</span>
+        <span class="legend-note">表示配置是否参与录制；「正在直播/录制中」（青绿）请看概况页。</span>
     </p>
     <p id="no-match" class="hint" style="display:none;">没有匹配的任务。</p>
 </div>

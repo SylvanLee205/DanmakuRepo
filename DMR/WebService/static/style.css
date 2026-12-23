@@ -950,3 +950,178 @@ td.cell-actions a { color: var(--accent-color); }
     .rt-grid-3 { grid-template-columns: 1fr; gap: 8px; margin-top: 8px; }
 }
 #rt-ver { white-space: pre-line; font-size: 0.92em; }
+
+/* ═══════════════════════════════════════════════════════════════════
+   2026-12-24 现代深色设计系统（Linear / GitHub Dark 风格）
+   原则：
+     · 中性炭黑底（不带重的蓝紫色染色）+ 细腻半透明边框 + 极简阴影
+     · 靛蓝 #6366f1 是「主操作/选中态」色；天青 #38bdf8 只给辅助信息/表头/进度
+     · 绿色 #10b981 **只**留给「正在录制 / 运行中」；
+       任务管理的「已启用」用靛蓝胶囊 + 文字，绝不与「录制中」混淆
+   ═══════════════════════════════════════════════════════════════════ */
+:root {
+    --bg-color: #0b0d13;
+    --card-bg: #12151e;
+    --surface: #171b26;
+    --surface-2: #1d2230;
+    --text-color: #e6e8ee;
+    --accent-color: #6366f1;
+    --accent-hover: #818cf8;
+    --accent-soft: rgba(99, 102, 241, 0.16);
+    --secondary-color: #38bdf8;
+    --border-color: rgba(255, 255, 255, 0.075);
+    --ok-color: #10b981;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+                 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    background-color: #0b0d13;
+    background-image: radial-gradient(1200px 500px at 15% -10%, rgba(99, 102, 241, 0.09), transparent 60%);
+    font-size: 14.5px;
+}
+.container { padding-top: 24px; }
+
+header {
+    background-color: rgba(11, 13, 19, 0.8);
+    border-bottom: 1px solid var(--border-color);
+    box-shadow: none;
+    margin-bottom: 24px;
+    padding: 12px 0;
+}
+.logo { font-size: 1.05rem; font-weight: 650; letter-spacing: 0.01em; }
+.logo-icon { width: 28px; height: 28px; border-radius: 8px; box-shadow: none; }
+
+.nav-links { gap: 4px; }
+.nav-links a {
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #9aa3b5;
+}
+.nav-links a:hover { background: rgba(255, 255, 255, 0.05); color: var(--text-color); }
+.nav-links a.active { background: var(--accent-soft); color: #a5b4fc; }
+
+.card {
+    background-color: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+    padding: 20px 22px;
+}
+.card h2 { font-size: 1.05rem; font-weight: 600; color: #f1f3f9; }
+.hint { color: #8b95a8; font-size: 0.86em; }
+code {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 1px 6px; border-radius: 5px;
+    font-size: 0.9em; color: #c7d0e0;
+    font-family: Consolas, 'Cascadia Mono', monospace;
+}
+
+a { color: #818cf8; }
+a:hover { color: #a5b4fc; }
+td.cell-actions a, .c-actions a { color: #818cf8; }
+.c-actions .danger { color: #f87171; }
+
+button {
+    background-color: #6366f1;
+    background-image: none;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 9px 16px;
+    border-radius: 9px;
+    font-weight: 600;
+    font-size: 13.5px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+button:hover { background-color: #7074f5; filter: none; box-shadow: 0 2px 8px rgba(99, 102, 241, 0.3); }
+.btn-secondary, .btn-secondary:hover {
+    background-color: var(--surface-2); background-image: none; color: var(--text-color);
+    border-color: rgba(255, 255, 255, 0.1); box-shadow: none;
+}
+.btn-secondary:hover { background-color: #242b3c; border-color: rgba(255, 255, 255, 0.18); }
+button.mini, button.mini:hover {
+    background-color: rgba(255, 255, 255, 0.04); background-image: none;
+    color: #c4cbda;
+    border-color: rgba(255, 255, 255, 0.09);
+    border-radius: 7px; padding: 4px 11px;
+}
+button.mini:hover { background-color: rgba(255, 255, 255, 0.09); color: #fff; }
+
+input, textarea, select {
+    background-color: #0d1018;
+    border-color: rgba(255, 255, 255, 0.1);
+    border-radius: 9px;
+    color: var(--text-color);
+}
+input:focus, textarea:focus, select:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22); }
+
+table th {
+    color: #8b95a8; background: transparent; font-size: 12px; font-weight: 600;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+}
+th, td { border-bottom-color: rgba(255, 255, 255, 0.055); }
+
+.status-badge { border-radius: 6px; font-weight: 500; }
+.status-running { background: rgba(16, 185, 129, 0.13); color: #34d399; border-color: rgba(16, 185, 129, 0.3); }
+.status-stopped { background: rgba(255, 255, 255, 0.04); color: #8b95a8; border-color: rgba(255, 255, 255, 0.08); }
+
+/* 概况页：绿色只属于「录制中」 */
+.count-pill { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.08); color: #9aa3b5; font-size: 0.65em; }
+.live-item { background: #151924; border-color: rgba(255, 255, 255, 0.06); border-left: 3px solid rgba(255, 255, 255, 0.08); border-radius: 10px; }
+.live-item:hover { border-color: rgba(99, 102, 241, 0.3); border-left-color: rgba(255, 255, 255, 0.12); }
+.live-item.is-live { border-left-color: #10b981; background: linear-gradient(90deg, rgba(16, 185, 129, 0.08), #151924 60%); }
+.live-state-on { color: #34d399; }
+.live-state-on .dot { background: #10b981; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
+.live-dur { color: #cbd5e1; font-variant-numeric: tabular-nums; }
+.live-bot { color: #7d879b; }
+
+/* 任务管理「启用/停用」：靛蓝胶囊 + 文字，和绿色「录制中」完全分开 */
+.row { border-bottom-color: rgba(255, 255, 255, 0.055); }
+.row.is-on { border-left-color: rgba(99, 102, 241, 0.55); }
+.row.is-off { border-left-color: rgba(255, 255, 255, 0.06); }
+.row-head { color: #8b95a8; font-size: 12px; font-weight: 600; }
+.row:hover:not(.row-head) { background: rgba(255, 255, 255, 0.02); }
+.state-dot { background: #818cf8; box-shadow: none; width: 6px; height: 6px; }
+.is-off .state-dot, .state-dot.is-off { border-color: #64748b; background: transparent; box-shadow: none; }
+.task-tag {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 2px 9px; border-radius: 6px; font-size: 12px; font-weight: 500;
+    white-space: nowrap; line-height: 1.6; flex: 0 0 auto;
+}
+.task-tag.is-on { background: rgba(99, 102, 241, 0.14); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.28); }
+.task-tag.is-off { background: rgba(255, 255, 255, 0.035); color: #7d879b; border: 1px solid rgba(255, 255, 255, 0.07); }
+.legend { color: #7d879b; gap: 10px; flex-wrap: wrap; align-items: center; }
+.legend-note { margin-left: 4px; color: #6b7688; }
+
+/* 登录页 */
+.login-card { background: #12151e; border-color: rgba(255, 255, 255, 0.08); border-radius: 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); }
+.login-card button { background-color: #6366f1; background-image: none; }
+.login-card button:hover { background-color: #7074f5; }
+
+/* 控制台页 */
+.rt-item { background: #0e1119; border-color: rgba(255, 255, 255, 0.06); border-radius: 10px; }
+.rt-v { font-variant-numeric: tabular-nums; }
+.btn-danger-soft, .btn-danger-soft:hover {
+    background-color: rgba(239, 68, 68, 0.1); background-image: none; color: #f87171;
+    border-color: rgba(239, 68, 68, 0.28); box-shadow: none;
+}
+.btn-danger-soft:hover { background-color: rgba(239, 68, 68, 0.18); }
+.console-wrap { background: #080a10; border-color: rgba(255, 255, 255, 0.07); border-radius: 10px; }
+.c-log-info { color: #cbd5e1; }
+.c-log-progress { color: #38bdf8; }
+.note-info { background-color: rgba(99, 102, 241, 0.1); border-color: rgba(99, 102, 241, 0.28); color: #c7d2fe; border-radius: 10px; }
+.mini-select { background-color: #0d1018; border-color: rgba(255, 255, 255, 0.1); }
+
+@media (max-width: 720px) {
+    body { font-size: 14px; }
+    .card { padding: 14px; border-radius: 12px; }
+    .nav-links { gap: 4px; }
+    .nav-links a { font-size: 13px; padding: 5px 10px; }
+    .card table tr { background: #151924; border-color: rgba(255, 255, 255, 0.06); border-left: 3px solid rgba(255, 255, 255, 0.12); }
+    .row { background: #151924; border-radius: 10px; }
+    .row.is-on { border-left-color: rgba(99, 102, 241, 0.55); }
+    .row.is-off { border-left-color: rgba(255, 255, 255, 0.06); }
+}
