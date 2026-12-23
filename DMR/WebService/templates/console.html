@@ -1,0 +1,255 @@
+{% extends "base.html" %}
+
+{# 控制台页（2026-12-23）：把「终端里能看到的东西」和「它是不是还活着」搬进 WebUI。
+
+   数据源是磁盘上的日志文件（logs/DMR-*.log），不是进程内 handler：
+   所以 DMR 跑在服务层 / session 0（没有控制台窗口）时照样能看；
+   重启、换进程后历史也还在。
+
+   三条「在启用」的硬指标：
+     1. 本页能打开、/api/runtime/status 能返回 → WebUI 线程在跑；
+     2. 「最后写入 X 秒前」→ 日志还在写；
+     3. 「上次心跳」→ 空闲时最长 30 分钟一条，超过 35 分钟没动静才需要怀疑。 #}
+
+{% block content %}
+<div class="card">
+    <div class="card-head">
+        <h2>运行状态
+            <span class="run-badge run-badge-wait" id="run-badge"><i class="dot"></i><span id="run-text">检测中…</span></span>
+        </h2>
+        <button type="button" class="btn-danger-soft" id="btn-restart">重启 DMR</button>
+    </div>
+    <div class="rt-grid">
+        <div class="rt-item"><span class="rt-k">进程 PID</span><span class="rt-v" id="rt-pid">—</span></div>
+        <div class="rt-item"><span class="rt-k">运行时长</span><span class="rt-v" id="rt-uptime">—</span></div>
+        <div class="rt-item"><span class="rt-k">启动时间</span><span class="rt-v" id="rt-boot">—</span></div>
+        <div class="rt-item"><span class="rt-k">版本 / 主机</span><span class="rt-v" id="rt-ver">—</span></div>
+        <div class="rt-item"><span class="rt-k">内存</span><span class="rt-v" id="rt-mem">—</span></div>
+        <div class="rt-item"><span class="rt-k">正在录制</span><span class="rt-v" id="rt-rec">—</span></div>
+        <div class="rt-item"><span class="rt-k">渲染 / 上传队列</span><span class="rt-v" id="rt-queue">—</span></div>
+        <div class="rt-item"><span class="rt-k">失败渲染 / 失败上传</span><span class="rt-v" id="rt-fail">—</span></div>
+        <div class="rt-item rt-wide"><span class="rt-k">当前日志</span><span class="rt-v" id="rt-log">—</span></div>
+        <div class="rt-item"><span class="rt-k">日志最后写入</span><span class="rt-v" id="rt-logage">—</span></div>
+        <div class="rt-item rt-wide"><span class="rt-k">上次心跳</span><span class="rt-v" id="rt-hb">—</span></div>
+    </div>
+    <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
+</div>
+
+<div class="card">
+    <div class="card-head">
+        <h2>控制台输出</h2>
+        <div class="console-tools">
+            <select id="sel-level" class="mini-select" title="显示级别">
+                <option value="info" selected>控制台（INFO 及以上）</option>
+                <option value="debug">详细（DEBUG 全量）</option>
+            </select>
+            <label class="check-inline"><input type="checkbox" id="chk-follow" checked> 自动滚动</label>
+            <button type="button" class="btn-secondary btn-sm" id="btn-clear">清屏</button>
+        </div>
+    </div>
+    <div class="console-wrap"><pre id="console-out" class="console-out"></pre></div>
+    <div class="hint" id="console-hint">正在加载…</div>
+</div>
+
+<script>
+(function () {
+    var $ = function (id) { return document.getElementById(id); };
+    var out = $('console-out');
+    var MAX_LINES = 2000;
+
+    var cursor = null;        // 已读到的字节偏移
+    var curFile = '';         // 当前跟随的日志文件名
+    var level = 'info';
+    var follow = true;
+    var tailBusy = false;
+    var restarting = false;
+    var curBoot = null;
+
+    function esc(s) {
+        return String(s == null ? '' : s);
+    }
+
+    function fmtAge(sec) {
+        if (sec == null || isNaN(sec)) return '—';
+        sec = Math.max(0, Math.floor(sec));
+        if (sec < 5) return '刚刚';
+        if (sec < 60) return sec + ' 秒前';
+        if (sec < 3600) return Math.floor(sec / 60) + ' 分钟前';
+        return Math.floor(sec / 3600) + ' 小时 ' + Math.floor((sec % 3600) / 60) + ' 分前';
+    }
+
+    function fmtSize(b) {
+        if (!b) return '0 B';
+        if (b < 1024) return b + ' B';
+        if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+        return (b / 1048576).toFixed(2) + ' MB';
+    }
+
+    function fmtTime(ts) {
+        if (!ts) return '—';
+        var d = new Date(ts * 1000);
+        function p(n) { return (n < 10 ? '0' : '') + n; }
+        return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    }
+
+    function setBadge(ok, text) {
+        var b = $('run-badge');
+        b.className = 'run-badge ' + (ok ? 'run-badge-on' : 'run-badge-off');
+        $('run-text').textContent = text;
+    }
+
+    function setHint(text, cls) {
+        var el = $('restart-hint');
+        el.style.display = 'block';
+        el.className = 'hint rt-hint ' + (cls || '');
+        el.textContent = text;
+    }
+
+    function setConsoleHint(text) { $('console-hint').textContent = text; }
+
+    function renderStatus(s) {
+        setBadge(true, '运行中');
+        $('rt-pid').textContent = s.pid;
+        $('rt-uptime').textContent = s.uptime_text || fmtAge(s.uptime_seconds);
+        $('rt-boot').textContent = fmtTime(s.boot_time);
+        $('rt-ver').textContent = (s.version || '未知版本') + ' / ' + (s.hostname || '—');
+        $('rt-mem').textContent = s.memory_mb != null ? s.memory_mb + ' MB' : '—';
+        var c = s.counts || {};
+        $('rt-rec').textContent = (c.recording || 0) + ' 路';
+        $('rt-queue').textContent = (c.render_queue || 0) + ' / ' + (c.upload_queue || 0);
+        $('rt-fail').textContent = (c.failed_renders || 0) + ' / ' + (c.failed_uploads || 0);
+        var lg = s.log || {};
+        $('rt-log').textContent = lg.file
+            ? (lg.file + ' · ' + fmtSize(lg.size))
+            : '未找到日志文件';
+        $('rt-logage').textContent = lg.age_seconds != null ? fmtAge(lg.age_seconds) : '—';
+        $('rt-hb').textContent = lg.last_heartbeat
+            ? (lg.last_heartbeat.ts + '  ' + lg.last_heartbeat.msg)
+            : '（本次启动后还没有心跳，每 30 分钟一条）';
+        curBoot = s.boot_time;
+    }
+
+    function refreshStatus() {
+        fetch('/api/runtime/status', { cache: 'no-store' })
+            .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(function (s) {
+                if (restarting && curBoot !== null && s.boot_time !== curBoot) {
+                    restarting = false;
+                    setHint('重启完成：新进程 PID ' + s.pid + '，控制台已重新加载。', 'ok');
+                    renderStatus(s);
+                    resetConsole();
+                    return;
+                }
+                if (restarting && curBoot === null) { restarting = false; }
+                renderStatus(s);
+            })
+            .catch(function () {
+                setBadge(false, restarting ? '重启中…' : '连接断开');
+            });
+    }
+
+    function clearOut() { out.textContent = ''; }
+
+    function resetConsole() {
+        cursor = null;
+        curFile = '';
+        clearOut();
+        setConsoleHint('正在加载…');
+    }
+
+    function appendLines(lines) {
+        if (!lines || !lines.length) return;
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < lines.length; i++) {
+            var e = lines[i];
+            var span = document.createElement('span');
+            span.className = 'c-line c-log-' + String(e.level || 'info').toLowerCase();
+            var ts = e.ts ? e.ts.replace('T', ' ') : '';
+            span.textContent = '[' + ts + '][' + (e.level || '') + ']: ' + e.msg + '\n';
+            frag.appendChild(span);
+        }
+        out.appendChild(frag);
+        while (out.childElementCount > MAX_LINES) {
+            out.removeChild(out.firstChild);
+        }
+        if (follow) { out.scrollTop = out.scrollHeight; }
+    }
+
+    function pollTail() {
+        if (document.hidden || tailBusy) return;
+        tailBusy = true;
+        var url = '/api/console/tail?level=' + encodeURIComponent(level) + '&limit=300';
+        if (cursor !== null && curFile) {
+            url += '&file=' + encodeURIComponent(curFile) + '&offset=' + cursor;
+        }
+        fetch(url, { cache: 'no-store' })
+            .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+            .then(function (d) {
+                tailBusy = false;
+                if (d.reset) { clearOut(); appendLines(d.lines); }
+                else { appendLines(d.lines); }
+                cursor = d.offset;
+                curFile = d.file || '';
+                if (d.error) { setConsoleHint(d.error); }
+                else {
+                    var age = d.mtime ? (Date.now() / 1000 - d.mtime) : null;
+                    setConsoleHint('文件 ' + d.file + ' · ' + fmtSize(d.size)
+                        + ' · 最后写入 ' + fmtAge(age) + (d.more ? ' · 追赶中…' : ''));
+                }
+                if (d.more) { setTimeout(pollTail, 30); }
+            })
+            .catch(function () {
+                tailBusy = false;   // 重启期间请求失败属正常，等下一轮
+            });
+    }
+
+    // ── 交互 ────────────────────────────────────────────────
+    $('sel-level').addEventListener('change', function () {
+        level = this.value;
+        resetConsole();
+        pollTail();
+    });
+    $('chk-follow').addEventListener('change', function () {
+        follow = this.checked;
+        if (follow) { out.scrollTop = out.scrollHeight; }
+    });
+    out.addEventListener('scroll', function () {
+        // 用户往上翻看历史时自动暂停跟随，滚回底部再恢复
+        var atBottom = (out.scrollHeight - out.scrollTop - out.clientHeight) < 40;
+        if (!atBottom && follow) { follow = false; $('chk-follow').checked = false; }
+    });
+    $('btn-clear').addEventListener('click', function () {
+        clearOut();
+    });
+    $('btn-restart').addEventListener('click', function () {
+        if (restarting) { setHint('重启流程已在进行中，请稍候…', 'warn'); return; }
+        var ok = window.confirm(
+            '确定要优雅重启 DMR 吗？\n\n' +
+            '· 正在录制的分段会收尾切段（通常只丢几秒）\n' +
+            '· 正在渲染的会被中断，重启后自动补派\n' +
+            '· 约 10~60 秒后本页自动恢复');
+        if (!ok) return;
+        fetch('/api/runtime/restart', { method: 'POST' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (d.ok) {
+                    restarting = true;
+                    setHint(d.message || '已触发重启…', 'warn');
+                } else {
+                    setHint(d.message || '触发失败', 'err');
+                }
+            })
+            .catch(function (e) { setHint('请求失败：' + e, 'err'); });
+    });
+
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) { refreshStatus(); pollTail(); }
+    });
+
+    refreshStatus();
+    pollTail();
+    setInterval(refreshStatus, 2000);
+    setInterval(pollTail, 1000);
+})();
+</script>
+{% endblock %}

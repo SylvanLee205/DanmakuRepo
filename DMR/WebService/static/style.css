@@ -657,3 +657,108 @@ td.cell-actions a { text-decoration: none; }
         padding-left: 0;
     }
 }
+
+/* ── 控制台页（2026-12-23）：运行状态 + 终端输出 + 重启 ──────────
+   状态区用 auto-fit 网格：桌面一行 4 个左右，手机自动 2 列；
+   「当前日志 / 上次心跳」跨整行（rt-wide），长文件名不挤。
+   终端区固定高度、深色底、等宽字体；级别用颜色区分，不加粗（整屏加粗太吵）。 */
+.run-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 10px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 0.72em;
+    font-weight: normal;
+    vertical-align: middle;
+    background: #2a2a2a;
+    color: #9a9a9a;
+}
+.run-badge .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #7d7d7d;
+    display: inline-block;
+}
+.run-badge-on { background: rgba(76, 175, 80, 0.18); color: #7ed47f; }
+.run-badge-on .dot { background: #4caf50; box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.25); }
+.run-badge-off { background: rgba(244, 67, 54, 0.18); color: #ff8a80; }
+.run-badge-off .dot { background: #f44336; }
+.run-badge-wait { background: #2a2a2a; color: #9a9a9a; }
+
+.btn-danger-soft {
+    background-color: rgba(244, 67, 54, 0.16);
+    color: #ff8a80;
+    border: 1px solid rgba(244, 67, 54, 0.5);
+    padding: 8px 16px;
+}
+.btn-sm { padding: 6px 12px; font-size: 0.9em; }
+
+.rt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px 18px;
+    margin-top: 14px;
+}
+.rt-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    background: #232323;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    min-width: 0;
+}
+.rt-item.rt-wide { grid-column: 1 / -1; }
+.rt-k { color: #8a8a8a; font-size: 0.82em; }
+.rt-v { font-weight: 600; font-size: 0.95em; word-break: break-all; }
+.rt-hint { margin-top: 12px; }
+.rt-hint.ok { color: #7ed47f; }
+.rt-hint.warn { color: var(--accent-color); }
+.rt-hint.err { color: #ff6b6b; }
+
+.console-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+.mini-select {
+    width: auto;
+    min-width: 0;
+    padding: 6px 8px;
+    font-size: 0.9em;
+}
+.console-wrap {
+    margin-top: 12px;
+    background: #0c0c0c;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+}
+.console-out {
+    margin: 0;
+    padding: 10px 12px;
+    height: 60vh;
+    min-height: 300px;
+    overflow: auto;
+    font-family: Consolas, 'Cascadia Mono', 'Courier New', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    color: #d0d0d0;
+}
+.c-line { display: inline; }
+.c-log-debug { color: #7d7d7d; }
+.c-log-info { color: #d0d0d0; }
+.c-log-progress { color: var(--secondary-color); }
+.c-log-warning { color: #ffb86c; }
+.c-log-error, .c-log-critical { color: #ff6b6b; }
+
+@media (max-width: 720px) {
+    .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .console-out { height: 52vh; font-size: 12px; }
+}

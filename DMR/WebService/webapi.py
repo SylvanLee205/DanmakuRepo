@@ -4,6 +4,9 @@ import queue
 import secrets
 import os
 import re
+import socket
+import subprocess
+import sys
 import time
 import yaml
 import glob
@@ -16,6 +19,13 @@ from DMR.utils import *
 # 不含 DMR/paths.py —— paths 里的 ROOT/CONFIGS/TEMP 从来没有进过 utils。
 # 这里必须显式导入，否则 .temp/ 下持久化会话密钥会直接 NameError。
 from DMR.paths import TEMP, ROOT
+from .console_tail import (
+    find_current_log,
+    format_uptime,
+    is_log_filename,
+    scan_last_heartbeat,
+    tail_log,
+)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -352,6 +362,9 @@ class WebApi:
 
         self.webapp = None
         self.webapp_thread = None
+        # 进程启动时刻（用于「运行时长」）。WebUI 在 DMR 启动后 1~2 秒内起来，
+        # 差值可以忽略；不用 psutil 是为了不让「看状态」依赖额外库。
+        self.boot_time = time.time()
 
     @staticmethod
     def _load_or_create_secret_key() -> str:
@@ -495,6 +508,47 @@ class WebApi:
         @self.login_required
         def tasks_api():
             return self.get_tasks_data()
+
+        # ──────────────────────────────────────────────────────
+        # 控制台 / 运行状态 / 重启（2026-12-23）
+        #
+        # 目标：DMR 跑在服务层（session 0，没有控制台窗口）时也能在 WebUI 里
+        # 看到「终端在打什么」+「它是不是还活着」+「一键优雅重启」。
+        # 数据源是磁盘上的日志文件（不是进程内 handler），重启后历史仍在。
+        # ──────────────────────────────────────────────────────
+        @app.route('/console')
+        @self.login_required
+        def console_page():
+            return render_template('console.html')
+
+        @app.route('/api/runtime/status')
+        @self.login_required
+        def runtime_status_api():
+            return self.get_runtime_status()
+
+        @app.route('/api/console/tail')
+        @self.login_required
+        def console_tail_api():
+            level = (request.args.get('level') or 'info').lower()
+            if level not in ('info', 'debug'):
+                level = 'info'
+            raw_offset = request.args.get('offset')
+            try:
+                offset = int(raw_offset) if raw_offset not in (None, '') else None
+            except (TypeError, ValueError):
+                offset = None
+            try:
+                limit = max(1, min(int(request.args.get('limit') or 300), 1000))
+            except (TypeError, ValueError):
+                limit = 300
+            return self.get_console_tail(
+                name=request.args.get('file') or '',
+                offset=offset, level=level, limit=limit)
+
+        @app.route('/api/runtime/restart', methods=['POST'])
+        @self.login_required
+        def runtime_restart_api():
+            return self.trigger_restart()
 
         @app.route('/api/check_config', methods=['POST'])
         @self.login_required
@@ -1073,6 +1127,169 @@ class WebApi:
             self.logger.warning(f'扫描录制目录失败，仅用状态库排序：{e}')
 
         return out
+
+    # ──────────────────────────────────────────────────────────────
+    # 运行状态 / 控制台 / 重启（2026-12-23 新增）
+    # ──────────────────────────────────────────────────────────────
+    @staticmethod
+    def _version_text() -> str:
+        """运行中的 DMR 版本号。main.py 以 __main__ 运行时才有 VERSION 属性。"""
+        try:
+            import __main__
+            v = getattr(__main__, 'VERSION', None)
+            if v:
+                return str(v)
+        except Exception:                                     # noqa: BLE001
+            pass
+        return ''
+
+    def get_runtime_status(self) -> dict:
+        """运行状态快照：进程、uptime、日志活性、各队列计数。
+
+        判断「程序是否在启用」的三条硬指标都在这：
+          1. 这个接口能返回（WebUI 线程在跑 = 进程活着）；
+          2. ``log.age_seconds``：当前日志最后写入距今多少秒；
+          3. ``log.last_heartbeat``：最近一条 [心跳]（空闲时最长 30 分钟一条）。
+        """
+        now = time.time()
+        boot = float(getattr(self, 'boot_time', now) or now)
+        log_info = {'file': '', 'size': 0, 'mtime': 0.0, 'age_seconds': None,
+                    'last_heartbeat': None}
+        try:
+            log_path = find_current_log('logs')
+        except Exception as e:                                # noqa: BLE001
+            self.logger.warning(f'查找当前日志失败：{e}')
+            log_path = None
+        if log_path:
+            try:
+                st = os.stat(log_path)
+                log_info.update(
+                    file=os.path.basename(log_path),
+                    size=st.st_size,
+                    mtime=st.st_mtime,
+                    age_seconds=max(0.0, now - st.st_mtime),
+                )
+            except OSError:
+                pass
+            try:
+                hb = scan_last_heartbeat(log_path)
+                if hb:
+                    log_info['last_heartbeat'] = hb
+            except Exception as e:                            # noqa: BLE001
+                self.logger.debug(f'扫描心跳失败：{e}')
+
+        counts = {'recording': 0, 'render_queue': 0, 'upload_queue': 0,
+                  'failed_renders': 0, 'failed_uploads': 0}
+        try:
+            plugins = (getattr(self.engine, 'plugin_dict', None) or {}) if self.engine else {}
+            dl = (plugins.get('downloader') or {}).get('class')
+            if dl is not None:
+                for task in (getattr(dl, 'download_tasks', None) or {}).values():
+                    if not getattr(task, 'stoped', True):
+                        counts['recording'] += 1
+            rn = (plugins.get('render') or {}).get('class')
+            if rn is not None:
+                counts['render_queue'] = len(getattr(rn, 'render_tasks', None) or {})
+                counts['failed_renders'] = len(getattr(rn, 'failed_tasks', None) or {})
+            up = (plugins.get('uploader') or {}).get('class')
+            if up is not None:
+                counts['upload_queue'] = len(getattr(up, 'upload_tasks', None) or {})
+                counts['failed_uploads'] = len(getattr(up, 'failed_tasks', None) or {})
+        except Exception as e:                                # noqa: BLE001
+            self.logger.warning(f'读取队列计数失败：{e}')
+
+        mem_mb = None
+        try:
+            import psutil
+            mem_mb = round(psutil.Process(os.getpid()).memory_info().rss / 1048576, 1)
+        except Exception:                                     # noqa: BLE001
+            mem_mb = None
+
+        uptime = max(0.0, now - boot)
+        return {
+            'ok': True,
+            'pid': os.getpid(),
+            'boot_time': boot,
+            'now': now,
+            'uptime_seconds': uptime,
+            'uptime_text': format_uptime(uptime),
+            'hostname': socket.gethostname(),
+            'version': self._version_text(),
+            'memory_mb': mem_mb,
+            'log': log_info,
+            'counts': counts,
+        }
+
+    def get_console_tail(self, *, name: str = '', offset=None, level: str = 'info',
+                         limit: int = 300) -> dict:
+        """控制台输出 tail 接口的后端实现（详见 ``console_tail.tail_log``）。"""
+        logs_dir = 'logs'
+        path = None
+        if name and is_log_filename(name):
+            cand = os.path.join(logs_dir, name)
+            if os.path.exists(cand):
+                path = cand
+        if path is None:
+            path = find_current_log(logs_dir)
+            # 客户端指定的文件已经不在（被轮转/清理）→ 强制 reset 到新文件
+            offset = None
+        if path is None:
+            return {'lines': [], 'offset': 0, 'reset': True, 'size': 0, 'mtime': 0.0,
+                    'file': '', 'more': False,
+                    'error': 'logs/ 下没有找到 DMR 日志文件'}
+        if name and is_log_filename(name) and os.path.basename(path) != name:
+            offset = None
+        return tail_log(path, offset=offset, level=level, limit=limit)
+
+    def trigger_restart(self) -> dict:
+        """从 WebUI 触发优雅重启：后台拉起 ``tools/restart_dmr.py``（脱离本进程）。
+
+        ⚠️ WebUI 跑在 DMR 进程里，重启会先停掉本进程，所以：
+          1. 用 DETACHED_PROCESS + 新进程组启动，父进程退出后子进程继续跑；
+          2. 立即返回，不等它；页面侧轮询 ``/api/runtime/status`` 直到重新连上；
+          3. 60 秒内拒绝重复触发（防手抖连点把重启流程撞乱）。
+        """
+        script = os.path.join(ROOT, 'tools', 'restart_dmr.py')
+        if not os.path.exists(script):
+            return {'ok': False, 'message': '找不到 tools/restart_dmr.py，无法重启。'}
+        marker = os.path.join(TEMP, 'webui_restart.ts')
+        now = time.time()
+        try:
+            if os.path.exists(marker):
+                with open(marker, 'r', encoding='utf-8') as f:
+                    last = float((f.read() or '').strip() or 0)
+                if 0 <= now - last < 60:
+                    return {'ok': False,
+                            'message': '重启流程刚被触发过（1 分钟内不重复执行），请稍候。'}
+        except (OSError, ValueError):
+            pass
+        try:
+            os.makedirs(TEMP, exist_ok=True)
+            _atomic_write_text(marker, str(now))
+        except OSError as e:
+            self.logger.debug(f'写入重启标记失败（忽略）：{e}')
+        try:
+            os.makedirs('logs', exist_ok=True)
+        except OSError:
+            pass
+        flags = 0
+        if os.name == 'nt':
+            flags = (getattr(subprocess, 'DETACHED_PROCESS', 0)
+                     | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+        try:
+            with open(os.path.join('logs', 'webui_restart.log'), 'ab') as out:
+                subprocess.Popen(
+                    [sys.executable, script],
+                    cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out,
+                    stderr=subprocess.STDOUT, creationflags=flags, close_fds=True)
+        except Exception as e:                                # noqa: BLE001
+            self.logger.error(f'WebUI 触发重启失败：{type(e).__name__}: {e}')
+            return {'ok': False, 'message': f'触发重启失败：{e}'}
+        self.logger.info('WebUI 收到重启请求，已拉起 tools/restart_dmr.py（优雅重启），'
+                         '过程输出见 logs/webui_restart.log。')
+        return {'ok': True,
+                'message': '已触发优雅重启：正在录制的分段会收尾切段，'
+                           '约 10~60 秒后本页自动恢复。'}
 
     def get_tasks_data(self):
         # Get Recording Tasks
