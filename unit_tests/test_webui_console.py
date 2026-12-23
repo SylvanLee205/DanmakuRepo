@@ -187,6 +187,38 @@ class ConsoleTailPureTestCase(DMRTestCase):
         self.assertFalse(is_log_filename(''))
         self.assertFalse(is_log_filename(None))
 
+    def test_classify_event_categories(self):
+        from DMR.WebService.console_tail import classify_event, parse_line, tail_log
+
+        cases = [
+            ('liveevents', 'PROGRESS', '某主播: 直播开始', 'record'),
+            ('stream_downloader', 'INFO', '某主播: 已登记录制场次 abc', 'record'),
+            ('stream_downloader', 'INFO', '某: 先用默认分辨率建立弹幕区域', 'record'),
+            ('__init__', 'PROGRESS', '正在渲染: 某.ts', 'render'),
+            ('liveevents', 'PROGRESS', '某: a.mp4 渲染完成.', 'render'),
+            ('__init__', 'PROGRESS', '正在上传: a.mp4', 'upload'),
+            ('liveevents', 'PROGRESS', '某: a.mp4 上传完成.', 'upload'),
+            ('danmaku', 'DEBUG', 'New DMfile: x.ass', 'danmaku'),
+            ('engine', 'INFO', '下载任务 A 已启动。', 'monitor'),
+            ('liveevents', 'PROGRESS', '某: 直播已结束.', 'monitor'),
+            ('main', 'INFO', '[心跳] 程序运行中，监听 56 个主播。', 'sys'),
+            ('__init__', 'DEBUG', '延迟清理已落盘（24.0 小时后执行）: a.ts', 'maint'),
+            ('danmaku', 'ERROR', '获取弹幕超时', 'error'),
+            ('stream_downloader', 'WARNING', '某: 流中断', 'warn'),
+            # 「弹幕版」路径在 engine 字典里不能误判成弹幕
+            ('engine', 'DEBUG', "{'target': 'render', 'msg': '弹幕版/a.mp4'}", 'render'),
+        ]
+        for m, l, msg, want in cases:
+            self.assertEqual(classify_event(m, l, msg)[0], want, msg)
+
+        e = parse_line(LINE_PROGRESS.strip())
+        self.assertEqual(e['cat'], 'record')
+        self.assertEqual(e['cat_label'], '录制')
+        d = tail_log(self.log, offset=None)
+        for line in d['lines']:
+            self.assertIn('cat', line)
+            self.assertIn('cat_label', line)
+
     def test_format_uptime(self):
         from DMR.WebService.console_tail import format_uptime
 
@@ -237,6 +269,9 @@ class ConsoleWebApiTestCase(unittest.TestCase):
         self.assertIn('控制台输出', body)
         self.assertIn('运行状态', body)
         self.assertIn('重启 DMR', body)
+        self.assertIn('id="cat-bar"', body)
+        self.assertIn('data-cat="render"', body)
+        self.assertIn('data-cat="upload"', body)
 
     def test_runtime_status(self):
         r = self.client.get('/api/runtime/status')

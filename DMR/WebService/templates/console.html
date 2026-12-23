@@ -49,7 +49,20 @@
             <button type="button" class="btn-secondary btn-sm" id="btn-clear">清屏</button>
         </div>
     </div>
-    <div class="console-wrap"><pre id="console-out" class="console-out"></pre></div>
+    <div class="cat-bar" id="cat-bar">
+        <button type="button" class="cat-chip is-active" data-cat="all"><i class="dot dot-all"></i>全部</button>
+        <button type="button" class="cat-chip" data-cat="record"><i class="dot" style="background:#34d399"></i>录制</button>
+        <button type="button" class="cat-chip" data-cat="render"><i class="dot" style="background:#c084fc"></i>渲染</button>
+        <button type="button" class="cat-chip" data-cat="upload"><i class="dot" style="background:#38bdf8"></i>上传</button>
+        <button type="button" class="cat-chip" data-cat="danmaku"><i class="dot" style="background:#f472b6"></i>弹幕</button>
+        <button type="button" class="cat-chip" data-cat="monitor"><i class="dot" style="background:#64748b"></i>监控</button>
+        <button type="button" class="cat-chip" data-cat="maint"><i class="dot" style="background:#94a3b8"></i>维护</button>
+        <button type="button" class="cat-chip" data-cat="sys"><i class="dot" style="background:#818cf8"></i>系统</button>
+        <button type="button" class="cat-chip" data-cat="warn"><i class="dot" style="background:#fbbf24"></i>警告</button>
+        <button type="button" class="cat-chip" data-cat="error"><i class="dot" style="background:#ef4444"></i>错误</button>
+        <span class="cat-count" id="cat-count"></span>
+    </div>
+    <div class="console-wrap"><div id="console-out" class="console-out"></div></div>
     <div class="hint" id="console-hint">正在加载…</div>
 </div>
 
@@ -150,31 +163,113 @@
             });
     }
 
+    var entries = [];         // 已加载的日志条目（含后端分类 cat / cat_label）
+    var catFilter = 'all';    // 当前事件类别筛选
+
     function clearOut() { out.textContent = ''; }
 
     function resetConsole() {
         cursor = null;
         curFile = '';
+        entries = [];
         clearOut();
+        updateCatCount();
         setConsoleHint('正在加载…');
+    }
+
+    function updateCatCount() {
+        var el = $('cat-count');
+        if (!el) return;
+        el.textContent = (catFilter === 'all') ? '' : ('筛选出 ' + visibleCount() + ' / ' + entries.length + ' 条');
+    }
+
+    function visibleCount() {
+        if (catFilter === 'all') return entries.length;
+        var n = 0;
+        for (var i = 0; i < entries.length; i++) {
+            if (entryCat(entries[i]) === catFilter) n++;
+        }
+        return n;
+    }
+
+    function entryCat(e) {
+        if (e.cat) return e.cat;
+        // 兜底（兼容后端尚未返回 cat 字段时的首次页面缓存）：按级别给粗分类
+        var lv = String(e.level || 'INFO').toUpperCase();
+        if (lv === 'ERROR' || lv === 'CRITICAL') return 'error';
+        if (lv === 'WARNING' || lv === 'WARN') return 'warn';
+        return 'other';
+    }
+
+    function shortTime(ts) {
+        // ts = '2026-12-24 01:32:16,648' → 当天只显示 '01:32:16'，跨天带 'MM-DD '
+        if (!ts) return '--:--:--';
+        var parts = String(ts).split(' ');
+        var hm = (parts[1] || '').split(',')[0];
+        var d = new Date();
+        function p(n) { return (n < 10 ? '0' : '') + n; }
+        var today = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+        if (parts[0] === today) return hm || '--:--:--';
+        return (parts[0].slice(5) + ' ' + hm).trim();
+    }
+
+    function buildRow(e) {
+        var cat = entryCat(e);
+        var row = document.createElement('div');
+        row.className = 'c-line c-cat-' + cat + ' c-lv-' + String(e.level || 'info').toLowerCase();
+
+        var ts = document.createElement('span');
+        ts.className = 'c-ts';
+        ts.textContent = shortTime(e.ts);
+        ts.title = (e.ts || '') + ' · [' + (e.module || '') + '][' + (e.level || '') + ']';
+        row.appendChild(ts);
+
+        var tag = document.createElement('span');
+        tag.className = 'c-tag c-tag-' + cat;
+        tag.textContent = e.cat_label || (cat === 'error' ? '错误' : cat === 'warn' ? '警告' : '其他');
+        row.appendChild(tag);
+
+        var msg = document.createElement('span');
+        msg.className = 'c-msg';
+        msg.textContent = e.msg;
+        row.appendChild(msg);
+        return row;
     }
 
     function appendLines(lines) {
         if (!lines || !lines.length) return;
+        for (var i = 0; i < lines.length; i++) { entries.push(lines[i]); }
+        if (entries.length > MAX_LINES) {
+            entries = entries.slice(entries.length - MAX_LINES);
+            renderAll();
+            return;
+        }
         var frag = document.createDocumentFragment();
-        for (var i = 0; i < lines.length; i++) {
-            var e = lines[i];
-            var span = document.createElement('span');
-            span.className = 'c-line c-log-' + String(e.level || 'info').toLowerCase();
-            var ts = e.ts ? e.ts.replace('T', ' ') : '';
-            span.textContent = '[' + ts + '][' + (e.level || '') + ']: ' + e.msg + '\n';
-            frag.appendChild(span);
+        var added = false;
+        for (var j = 0; j < lines.length; j++) {
+            if (catFilter === 'all' || entryCat(lines[j]) === catFilter) {
+                frag.appendChild(buildRow(lines[j]));
+                added = true;
+            }
+        }
+        if (added) {
+            out.appendChild(frag);
+            if (follow) { out.scrollTop = out.scrollHeight; }
+        }
+        updateCatCount();
+    }
+
+    function renderAll() {
+        out.textContent = '';
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < entries.length; i++) {
+            if (catFilter === 'all' || entryCat(entries[i]) === catFilter) {
+                frag.appendChild(buildRow(entries[i]));
+            }
         }
         out.appendChild(frag);
-        while (out.childElementCount > MAX_LINES) {
-            out.removeChild(out.firstChild);
-        }
         if (follow) { out.scrollTop = out.scrollHeight; }
+        updateCatCount();
     }
 
     function pollTail() {
@@ -221,7 +316,19 @@
         if (!atBottom && follow) { follow = false; $('chk-follow').checked = false; }
     });
     $('btn-clear').addEventListener('click', function () {
+        entries = [];
         clearOut();
+        updateCatCount();
+    });
+    $('cat-bar').addEventListener('click', function (ev) {
+        var btn = ev.target.closest('.cat-chip');
+        if (!btn) return;
+        catFilter = btn.getAttribute('data-cat') || 'all';
+        var chips = this.querySelectorAll('.cat-chip');
+        for (var i = 0; i < chips.length; i++) {
+            chips[i].classList.toggle('is-active', chips[i] === btn);
+        }
+        renderAll();
     });
     $('btn-restart').addEventListener('click', function () {
         if (restarting) { setHint('重启流程已在进行中，请稍候…', 'warn'); return; }

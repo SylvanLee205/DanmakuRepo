@@ -40,6 +40,92 @@ _ENGINE_NOISE_KEEP = ('error', 'fail', 'warn', 'exception', 'traceback',
 DEFAULT_TAIL_BYTES = 256 * 1024
 
 
+#: 事件分类标签（key, 中文短标签）——控制台按事件类型着色 + 筛选。
+#: 刻意把「下载任务已启动 / 直播已结束」归为低干扰的 monitor（监控巡检），
+#: 因为只有真正开播/落盘的才配叫 record（录制），避免满屏绿色「狼来了」。
+CAT_LABELS = {
+    'record': '录制',
+    'render': '渲染',
+    'upload': '上传',
+    'danmaku': '弹幕',
+    'monitor': '监控',
+    'maint': '维护',
+    'sys': '系统',
+    'warn': '警告',
+    'error': '错误',
+    'other': '其他',
+}
+
+_UPLOAD_MODS = ('subprocess_uploader', 'uploader')
+_RENDER_MODS = ('dmrender',)
+_DM_MODS = ('danmaku', 'glyphs')
+_MAINT_MODS = ('cleaner', 'reconciler', 'recover_part')
+
+
+def classify_event(module: str, level: str, msg: str) -> tuple:
+    """给一条日志判定事件类别，返回 ``(cat_key, cat_label)``。
+
+    优先级：错误/警告 > 心跳 > 渲染 > 上传 > 录制动作 > 弹幕/字幕 > 巡检上下线
+    > 清理/恢复维护 > 系统 > 其他。
+    """
+    m = str(module or '').strip()
+    lv = str(level or '').upper()
+    text = str(msg or '')
+    low = text.lower()
+    lv_num = LEVEL_NUM.get(lv, 20)
+
+    if lv_num >= 40:
+        return 'error', CAT_LABELS['error']
+    if lv_num >= 30:
+        return 'warn', CAT_LABELS['warn']
+    if '心跳' in text:
+        return 'sys', CAT_LABELS['sys']
+
+    # 启动配置清单 / 自检汇总（含「渲染」「上传」「弹幕」等多个词，归系统而不是误染成渲染）
+    if '自检' in text or text.startswith('Global Config') or ('自动清理' in text and '开启' in text) \
+            or ('自动上传' in text and '开启' in text):
+        return 'sys', CAT_LABELS['sys']
+    # engine 派发的消息字典：直接按 target 归类，不去匹配路径里的「弹幕版」字样
+    if text.lstrip().startswith('{') and "'target':" in text:
+        if "'target': 'render'" in text:
+            return 'render', CAT_LABELS['render']
+        if "'target': 'uploader'" in text:
+            return 'upload', CAT_LABELS['upload']
+        if "'target': 'cleaner'" in text:
+            return 'maint', CAT_LABELS['maint']
+
+    # 断点恢复/补派汇总（虽含「渲染」「上传」字样，但属于调度维护，须先于渲染判断）
+    if '待恢复' in text or '补派' in text or '已重新派发' in text:
+        return 'maint', CAT_LABELS['maint']
+    # 渲染：消息里带「渲染」（正在渲染/渲染完成/渲染超时…）或 dmrender 模块
+    if '渲染' in text or m in _RENDER_MODS or 'render args' in low or 'gop:' in low:
+        return 'render', CAT_LABELS['render']
+    # 上传：消息带「上传」或上传器模块
+    if '上传' in text or m in _UPLOAD_MODS or 'uploader' in low:
+        return 'upload', CAT_LABELS['upload']
+    # 真实录制动作（在弹幕之前判，因为「建立弹幕区域」含「弹幕」二字）
+    if 'ffmpegdownloader' in low or ('ffmpeg' in low and '.ts' in low and text.lstrip().startswith('[')):
+        return 'record', CAT_LABELS['record']
+    if any(k in text for k in ('直播开始', '已登记录制场次', '已登记进行中的分段',
+                               '建立弹幕区域', '真实分辨率', '正在录制',
+                               '开始录制', '录制完成', '分段完成')) or "'event': 'livestart'" in text:
+        return 'record', CAT_LABELS['record']
+    # 弹幕 / 字幕 / 字形
+    if m in _DM_MODS or '弹幕' in text or '字幕' in text:
+        return 'danmaku', CAT_LABELS['danmaku']
+    # 监控巡检：未开播时的任务启动 + 下播事件（量大、信息量低，弱色显示）
+    if '直播已结束' in text or "'event': 'liveend'" in text or ('下载任务' in text and '已启动' in text):
+        return 'monitor', CAT_LABELS['monitor']
+    # 维护：清理落盘、状态库、断点恢复、待处理队列恢复
+    if (m in _MAINT_MODS or '清理' in text or '状态库' in text
+            or '待恢复' in text or '待处理' in text or '.part' in text):
+        return 'maint', CAT_LABELS['maint']
+    # 系统：启动、版本、引擎开关、Web 服务
+    if m in ('main', 'webapi', 'engine') or '代码版本' in text or 'started' in low:
+        return 'sys', CAT_LABELS['sys']
+    return 'other', CAT_LABELS['other']
+
+
 def is_log_filename(name: str) -> bool:
     """是否为合法的 DMR 日志文件名。
 
@@ -83,11 +169,15 @@ def parse_line(line: str):
     if not m:
         return None
     ts, ms, module, level, msg = m.groups()
+    lv = level.upper()
+    cat, cat_label = classify_event(module, lv, msg)
     return {
         'ts': ts + (',' + ms if ms else ''),
         'module': module,
-        'level': level.upper(),
+        'level': lv,
         'msg': msg,
+        'cat': cat,
+        'cat_label': cat_label,
     }
 
 
@@ -115,7 +205,9 @@ def _parse_entries(raw_lines):
             entries[-1]['msg'] += '\n' + line
         elif line.strip():
             # 片段开头的续行（增量读取从半条 traceback 中间开始时）：单独成条
-            entries.append({'ts': '', 'module': '', 'level': 'INFO', 'msg': line})
+            e2 = {'ts': '', 'module': '', 'level': 'INFO', 'msg': line}
+            e2['cat'], e2['cat_label'] = classify_event('', 'INFO', line)
+            entries.append(e2)
     return entries
 
 
