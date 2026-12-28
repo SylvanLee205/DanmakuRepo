@@ -55,6 +55,41 @@ class OpenWebUITestCase(DMRTestCase):
             _title, lines = grn.build(task_names=['A'], task_count=1)
         self.assertTrue(any('WebUI：https://win-demo.tail0000.ts.net/' in l for l in lines))
 
+    def test_webapi_format_webui_urls_replaces_wildcard_host(self):
+        from DMR.WebService.webapi import WebApi
+
+        fake_ow = mock.Mock()
+        fake_ow.discover_webui_urls.return_value = {
+            'https': 'https://win-demo.tail0000.ts.net/',
+            'ts_http': 'http://192.0.2.1:5000/',
+        }
+        lines = WebApi._format_webui_urls('0.0.0.0', 5000, probe_tailscale=False)
+        self.assertEqual(lines, ['  本机: http://127.0.0.1:5000/'])
+        with mock.patch('importlib.util.spec_from_file_location') as spec_fn:
+            spec = mock.Mock()
+            spec.loader.exec_module = lambda m: setattr(
+                m, 'discover_webui_urls', fake_ow.discover_webui_urls)
+            spec_fn.return_value = spec
+            lines2 = WebApi._format_webui_urls('0.0.0.0', 5000, probe_tailscale=True)
+        self.assertEqual(lines2[0], '  本机: http://127.0.0.1:5000/')
+        self.assertEqual(lines2[1], '  远程: https://win-demo.tail0000.ts.net/')
+
+    def test_console_noise_filter_hides_zero_startup_lines(self):
+        import logging
+        import main as main_mod
+
+        flt = main_mod._ConsoleNoiseFilter()
+        for quiet_msg in (
+            'Loaded 0 failed render tasks.',
+            'Loaded 0 failed upload tasks.',
+            '[恢复] 没有发现中断的 .part 文件。',
+        ):
+            rec = logging.LogRecord('DMR', logging.INFO, '', 0, quiet_msg, (), None)
+            self.assertFalse(flt.filter(rec), quiet_msg)
+
+        keep_rec = logging.LogRecord('DMR', logging.INFO, '', 0, 'Loaded 2 failed render tasks.', (), None)
+        self.assertTrue(flt.filter(keep_rec))
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()

@@ -93,7 +93,11 @@ class Uploader():
                             self.logger.info(f'启动时移除失效失败上传记录 {uuid}（本地文件均已不存在）。')
                             continue
                         self.failed_tasks[uuid] = task
-                self.logger.info(f'Loaded {len(self.failed_tasks)} failed upload tasks.')
+                _n_failed = len(self.failed_tasks)
+                if _n_failed:
+                    self.logger.info(f'Loaded {_n_failed} failed upload tasks.')
+                else:
+                    self.logger.debug('Loaded 0 failed upload tasks.')
                 # ⚠️ 曾经想在这里按状态库 UPLOADED 清掉"其实已传成功"的旧失败记录，
                 #    实测行不通：状态库只保留未完结的场次，一场直播全部产物进终态后，
                 #    下次启动对账的 D4 会把整场删掉（"清理场次 N 个"），证据随之消失。

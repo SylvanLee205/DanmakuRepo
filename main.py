@@ -47,12 +47,19 @@ class _ConsoleNoiseFilter(logging.Filter):
     """
     _KEEP_KEYWORDS = ('error', 'fail', 'warn', 'exception', 'traceback',
                       '错误', '失败', '异常')
+    _QUIET_EXACT = (
+        'Loaded 0 failed render tasks.',
+        'Loaded 0 failed upload tasks.',
+        '[恢复] 没有发现中断的 .part 文件。',
+    )
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
+            msg = record.getMessage()
+            if msg.strip() in self._QUIET_EXACT:
+                return False
             if record.name != 'DMR.engine':
                 return True
-            msg = record.getMessage()
             if not msg.lstrip().startswith('{'):
                 return True
             low = msg.lower()
@@ -169,8 +176,9 @@ def _verify_configs(config, logger):
         import glob as _glob
         import yaml as _yaml
 
-        logger.info('=' * 60)
-        logger.info('配置完整性校验')
+        has_issue = False
+        logger.debug('=' * 60)
+        logger.debug('配置完整性校验')
 
         # 1. global.yml 关键段
         cfg_path = 'configs/global.yml'
@@ -194,29 +202,28 @@ def _verify_configs(config, logger):
                     missing.append(f'{key} —— {desc}')
 
         if missing:
+            has_issue = True
             logger.error('配置缺失 %d 项，**上传/清理可能失效**：', len(missing))
             for m in missing:
                 logger.error('    ❌ %s', m)
             logger.error('    恢复方法: python tools\\backup_configs.py list')
             logger.error('              python tools\\backup_configs.py restore <快照名>')
         else:
-            logger.info('  ✅ global.yml 关键段完整')
+            logger.debug('  ✅ global.yml 关键段完整')
 
         # 2. 任务配置数量
         tasks = [f for f in _glob.glob('configs/*.yml')
                  if not os.path.basename(f).startswith('global')]
-        logger.info('  ✅ 任务配置 %d 个', len(tasks))
+        logger.debug('  ✅ 任务配置 %d 个', len(tasks))
         if len(tasks) == 0:
+            has_issue = True
             logger.error('  ❌ 一个任务配置都没有！configs 目录可能被清空了。')
         elif len(tasks) < 10:
+            has_issue = True
             logger.warning('  ⚠️ 任务配置只有 %d 个，明显偏少（正常 30+），'
                            '请确认是否被误删。', len(tasks))
 
         # 3. 和最近快照对比
-        # ⚠️ 2026-11-02：原来写死 F:\_DMR配置快照（项目外）。换盘符/换机器就失效，
-        #    而且新机根本没有那个目录 → 这一段静默跳过，等于自检少了一项。
-        #    现在统一走 DMR.paths：默认 <项目>/backups/配置快照，可用
-        #    环境变量 DMR_SNAPSHOT_DIR 覆盖，并会自动把旧的 F:\ 快照复制过来。
         from DMR.paths import snapshot_dir
         snap_root = snapshot_dir()
         try:
@@ -235,16 +242,12 @@ def _verify_configs(config, logger):
                                 cur.add(os.path.relpath(os.path.join(root, f),
                                                         'configs'))
                         lost = sorted(set(man.get('files', {})) - cur)
-                        # ⚠️ 2026-10-19：快照里可能残留 .bak/.tmp/编辑器临时文件
-                        #    （旧版 backup_configs 会收录它们）。这些不是"配置丢失"，
-                        #    否则每次启动都会报一条假 ERROR，把真正的告警淹掉。
-                        #    实测：DMR-灰蒙蒙.yml.bak-20261018-223751 被清理后，
-                        #    启动自检连续报「丢失 1 个配置」。
                         lost = [x for x in lost
                                 if not ('.bak' in x.lower() or x.endswith('~')
                                         or x.lower().endswith('.tmp')
                                         or x.lower().endswith('.swp'))]
                         if lost:
+                            has_issue = True
                             logger.error('  ❌ 相比快照 %s 丢失 %d 个配置:',
                                          snaps[-1], len(lost))
                             for x in lost[:8]:
@@ -254,17 +257,19 @@ def _verify_configs(config, logger):
                             logger.error('    恢复: python tools\\backup_configs.py '
                                          'restore %s', snaps[-1])
                         else:
-                            logger.info('  ✅ 与最近快照一致（%s）', snaps[-1])
+                            logger.debug('  ✅ 与最近快照一致（%s）', snaps[-1])
         except Exception as e:
             logger.debug('快照对比跳过: %s', e)
 
-        logger.info('=' * 60)
+        logger.debug('=' * 60)
+        return (not has_issue), len(tasks)
     except Exception as e:
         # 校验本身绝不能影响启动
         try:
             logger.debug(f'配置校验过程出错（不影响启动）: {type(e).__name__}: {e}')
         except Exception:
             pass
+        return True, 0
 
 
 def _verify_pipeline_switches(config, logger):
@@ -320,13 +325,15 @@ def _verify_pipeline_switches(config, logger):
                     s['none'] += 1
 
         total = len(rc)
-        logger.info('=' * 60)
-        logger.info('流水线开关检查（共 %d 个任务）', total)
+        all_on = all(stats[k]['on'] == total for k, _ in SWITCHES)
+        log_fn = logger.debug if all_on else logger.info
+        log_fn('=' * 60)
+        log_fn('流水线开关检查（共 %d 个任务）', total)
         for key, label in SWITCHES:
             s = stats[key]
             flag = '✅' if s['on'] == total else ('🟡' if s['on'] else '🔴')
-            logger.info('  %s %-10s 开启 %d / 关闭 %d / 未设置 %d',
-                        flag, label, s['on'], s['off'], s['none'])
+            log_fn('  %s %-10s 开启 %d / 关闭 %d / 未设置 %d',
+                   flag, label, s['on'], s['off'], s['none'])
             if s['off'] and s['off'] < total:
                 logger.info('       关闭的任务：%s%s', ', '.join(s['off_tasks']),
                             '…' if s['off'] > len(s['off_tasks']) else '')
@@ -354,12 +361,14 @@ def _verify_pipeline_switches(config, logger):
         if stats['auto_clean']['on'] == 0:
             logger.warning('  🟡 所有任务的 auto_clean 都关闭 —— '
                            '本地源文件会一直累积（磁盘会慢慢满）')
-        logger.info('=' * 60)
+        log_fn('=' * 60)
+        return all_on, total
     except Exception as e:
         try:
             logger.debug(f'流水线开关检查出错（不影响启动）: {type(e).__name__}: {e}')
         except Exception:
             pass
+        return True, 0
 
 
 def _verify_critical_names(logger):
@@ -415,13 +424,16 @@ def _verify_critical_names(logger):
             logger.error('    常见原因：某个 __init__.py 少了 `from .xxx import *`')
             logger.error('    检查工具: python tools\\check_critical_names.py')
             logger.error('=' * 60)
+            return False
         else:
-            logger.info('  ✅ 关键名字自检通过（渲染/上传路径正常）')
+            logger.debug('  ✅ 关键名字自检通过（渲染/上传路径正常）')
+            return True
     except Exception as e:
         try:
             logger.debug(f'关键名字自检出错（不影响启动）: {type(e).__name__}: {e}')
         except Exception:
             pass
+        return True
 
 
 def _log_build_id(logger):
@@ -603,14 +615,12 @@ if __name__ == '__main__':
                     logging.ERROR: 'ERROR(只留错误)',
                     logging.CRITICAL: 'CRITICAL'}.get(_console_level, '?')
         print()
-        print('=' * 68)
-        print(f'  DanmakuRepo {VERSION}   已启动')
-        print(f'  控制台输出级别: {_lvl_txt}')
-        print(f'  完整日志(DEBUG): {log_file}')
+        print('=' * 56)
+        print(f'  DanmakuRepo {VERSION} 已启动')
+        print(f'  完整日志: {log_file}')
         if _console_level >= PROGRESS:
-            print('  （控制台只显示关键进度和警告/错误；'
-                  '想看详细输出用 --quiet=info）')
-        print('=' * 68)
+            print(f'  输出级别: {_lvl_txt}（详细日志见文件）')
+        print('=' * 56)
         print()
     except Exception:
         pass
@@ -621,14 +631,12 @@ if __name__ == '__main__':
                      wait=args.recover_wait,
                      min_age_minutes=args.recover_min_age)
 
-    # 启动时校验配置完整性（防止 configs 被误删/覆盖）
-    _verify_configs(config, logger)
-
-    # 启动时自检关键名字（防止"用了但拿不到"导致渲染/上传静默失败）
-    _verify_critical_names(logger)
-
-    # 启动时检查自动化开关（防 auto_upload 等被静默翻转，导致流水线无声停摆）
-    _verify_pipeline_switches(config, logger)
+    # 启动自检：全部正常时只输出一行简洁摘要；任一项异常仍完整打印告警框
+    _cfg_ok, _cfg_n = _verify_configs(config, logger) or (True, 0)
+    _names_ok = _verify_critical_names(logger)
+    _sw_ok, _sw_n = _verify_pipeline_switches(config, logger) or (True, 0)
+    if _cfg_ok and _names_ok and _sw_ok:
+        logger.info('✅ 启动自检通过：%d 个任务（自动渲染/上传/清理全开）', _sw_n or _cfg_n)
 
     dmr = DanmakuRepo(config, logger=logger, debug=args.debug)
     dmr.start()

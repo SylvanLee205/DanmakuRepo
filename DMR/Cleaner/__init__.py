@@ -180,9 +180,11 @@ class Cleaner():
             if len(alive) + len(overdue) != len(entries):
                 self._journal_save(alive + overdue)
 
-        self.logger.info(
+        dropped = len(entries) - len(alive) - len(overdue)
+        log_fn = self.logger.info if (overdue or dropped) else self.logger.debug
+        log_fn(
             f'待删清单：{len(entries)} 条 → 已到期 {len(overdue)} 条、'
-            f'未到期 {len(alive)} 条、剔除失效 {len(entries) - len(alive) - len(overdue)} 条'
+            f'未到期 {len(alive)} 条、剔除失效 {dropped} 条'
         )
 
         def _mk_task(e):

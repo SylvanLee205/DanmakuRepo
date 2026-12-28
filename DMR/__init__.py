@@ -90,7 +90,16 @@ class DanmakuRepo():
             # 保留 manager 实例：启动后期还要用它收集"待恢复产物"（不重新对账）
             self.recovery_manager = RecoveryManager(repo, recovery_config)
             self.recovery_report = self.recovery_manager.reconcile()
-            self.logger.info(self.recovery_report.summary())
+            _rep = self.recovery_report
+            _has_rec_event = bool(
+                _rep.unstable or _rep.interrupted or _rep.missing
+                or _rep.stale or _rep.sessions_cleaned
+                or _rep.sealed_groups or _rep.errors
+            )
+            if _has_rec_event:
+                self.logger.info(_rep.summary())
+            else:
+                self.logger.debug(_rep.summary())
 
         except StateConsistencyError:
             # 一致性校验是安全阀，必须让程序终止 —— 不能降级为"无持久化继续跑"
@@ -164,11 +173,6 @@ class DanmakuRepo():
         #   或在 global.yml 的 state_args 里设 purge_orphan_tasks: true。
         _purge_orphans = bool((self.config.get_config('state_args') or {})
                               .get('purge_orphan_tasks', False))
-        if not _purge_orphans:
-            self.logger.info(
-                f'状态库里有 {len(missing)} 个任务不在当前配置中，按"隔离保留"处理'
-                f'（不会自动删历史；确需清理用 tools/purge_task_state.py）：'
-                f'{sorted(missing)}')
         try:
             from .state.enums import TERMINAL_ARTIFACT_STATES
             purged = []
@@ -218,6 +222,7 @@ class DanmakuRepo():
             )
 
         detail = []
+        unfinished_total = 0
         for _tn in sorted(missing):
             _sids = [s.session_id for s in self.state_repo.list_sessions()
                      if s.taskname == _tn]
@@ -226,13 +231,20 @@ class DanmakuRepo():
                 _alive += sum(
                     1 for a in self.state_repo.list_artifacts(session_id=_sid)
                     if a.state not in _TERMINAL)
+            unfinished_total += _alive
             detail.append(f'{_tn}({len(_sids)} 场, 未终态产物 {_alive} 项)')
-        self.logger.warning(
-            f'状态库里有 {len(missing)} 个任务不在当前配置中：'
-            f'{", ".join(detail)}。已按"停用归档"隔离处理，不影响启动；'
-            f'历史记录保留，配置挪回 configs/ 即可继续使用。'
-            f'如需彻底清除，运行 tools/purge_task_state.py --apply。'
-        )
+        if unfinished_total == 0:
+            self.logger.debug(
+                f'状态库里有 {len(missing)} 个已停用归档任务（均无未终态产物，历史已隔离保留）：'
+                f'{", ".join(detail)}'
+            )
+        else:
+            self.logger.warning(
+                f'状态库里有 {len(missing)} 个任务不在当前配置中：'
+                f'{", ".join(detail)}。已按"停用归档"隔离处理，不影响启动；'
+                f'历史记录保留，配置挪回 configs/ 即可继续使用。'
+                f'如需彻底清除，运行 tools/purge_task_state.py --apply。'
+            )
 
     def _inject_state_repo(self) -> None:
         """把状态库交给需要它的组件。

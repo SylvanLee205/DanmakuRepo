@@ -1536,6 +1536,29 @@ class WebApi:
         except Exception as e:                                   # noqa: BLE001
             self.logger.error(f'Web UI 启动异常：{type(e).__name__}: {e}')
 
+    @staticmethod
+    def _format_webui_urls(host: str, port: int, *, probe_tailscale: bool = True) -> list[str]:
+        """生成可直接在终端 Ctrl+左键点击打开的 WebUI 地址行（URL 末尾不贴标点）。"""
+        local_host = '127.0.0.1' if str(host or '').strip() in ('0.0.0.0', '::', '', '*') else str(host).strip()
+        local_url = f'http://{local_host}:{port}/'
+        lines = [f'  本机: {local_url}']
+        if probe_tailscale:
+            try:
+                import importlib.util
+                mod_path = os.path.join(ROOT, 'tools', 'open_webui.py')
+                if os.path.exists(mod_path):
+                    spec = importlib.util.spec_from_file_location('_dmr_open_webui', mod_path)
+                    if spec and spec.loader:
+                        mod = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        urls = mod.discover_webui_urls(ROOT, probe_tailscale=True)
+                        remote = urls.get('https') or urls.get('ts_http') or ''
+                        if remote and remote != local_url:
+                            lines.append(f'  远程: {remote}')
+            except Exception:
+                pass
+        return lines
+
     def start(self):
         self._server = None
         self.webapp_thread = threading.Thread(target=self.start_helper,
@@ -1543,7 +1566,10 @@ class WebApi:
                                              name='DMR-WebUI')
         self.webapp_thread.start()
         self.stoped = False
-        self.logger.info(f'DanmakuRepo started at http://{self.host}:{self.port}')
+        url_lines = self._format_webui_urls(self.host, self.port)
+        self.logger.info('WebUI 管理（Ctrl+左键打开）:')
+        for ln in url_lines:
+            self.logger.info(ln)
 
     def stop(self):
         self.stoped = True
