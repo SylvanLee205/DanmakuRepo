@@ -75,6 +75,7 @@ class DanmakuRepo():
 
     def _init_state(self) -> None:
         """打开状态库、校验任务集一致性、执行启动对账。"""
+        self._archived_stats = (0, 0)
         try:
             repo = StateRepository(self.state_db_path).open()
             self.state_repo = repo
@@ -100,6 +101,14 @@ class DanmakuRepo():
                 self.logger.info(_rep.summary())
             else:
                 self.logger.debug(_rep.summary())
+                arch_n, arch_alive = getattr(self, '_archived_stats', (0, 0))
+                if arch_n and arch_alive == 0:
+                    arch_note = f'（已停用归档 {arch_n} 个，均已完结）'
+                elif arch_n:
+                    arch_note = f'（另有 {arch_n} 个归档任务含 {arch_alive} 项未终态，见上方警告）'
+                else:
+                    arch_note = ''
+                self.logger.info(f'✅ 状态库对账：无中断/待恢复任务{arch_note}')
 
         except StateConsistencyError:
             # 一致性校验是安全阀，必须让程序终止 —— 不能降级为"无持久化继续跑"
@@ -233,6 +242,7 @@ class DanmakuRepo():
                     if a.state not in _TERMINAL)
             unfinished_total += _alive
             detail.append(f'{_tn}({len(_sids)} 场, 未终态产物 {_alive} 项)')
+        self._archived_stats = (len(missing), unfinished_total)
         if unfinished_total == 0:
             self.logger.debug(
                 f'状态库里有 {len(missing)} 个已停用归档任务（均无未终态产物，历史已隔离保留）：'

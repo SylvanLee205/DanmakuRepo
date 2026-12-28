@@ -90,6 +90,68 @@ class OpenWebUITestCase(DMRTestCase):
         keep_rec = logging.LogRecord('DMR', logging.INFO, '', 0, 'Loaded 2 failed render tasks.', (), None)
         self.assertTrue(flt.filter(keep_rec))
 
+    def test_log_startup_summary_healthy_and_warning(self):
+        import logging
+        import types
+        import main as main_mod
+
+        class _MemHandler(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.records = []
+
+            def emit(self, record):
+                self.records.append((record.levelno, record.getMessage()))
+
+        logger = logging.getLogger('test.startup_summary')
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        handler = _MemHandler()
+        logger.addHandler(handler)
+        try:
+            ok_dmr = types.SimpleNamespace(
+                state_db_path='logs/dmr_state.db',
+                engine=types.SimpleNamespace(plugin_dict={
+                    'render': {'class': types.SimpleNamespace(failed_tasks={})},
+                    'uploader': {'class': types.SimpleNamespace(failed_tasks={})},
+                    'cleaner': {'class': types.SimpleNamespace(_pending_stats=(33, 0, 33, 0))},
+                }),
+            )
+            with mock.patch(
+                'DMR.WebService.metrics.collect_system_metrics',
+                return_value={'disk': {'free_gb': 180.5}, 'db': {'size_mb': 1.25, 'wal_mb': 0.0}},
+            ):
+                main_mod._log_startup_summary(ok_dmr, logger)
+
+            self.assertEqual(len(handler.records), 2)
+            self.assertEqual(handler.records[0][0], logging.INFO)
+            self.assertIn('✅ 任务队列：失败渲染 0 · 失败上传 0 · 待清理源视频 33（未到期）', handler.records[0][1])
+            self.assertEqual(handler.records[1][0], logging.INFO)
+            self.assertIn('✅ 磁盘与状态库：数据盘剩余 180.5 GB · 状态库 1.25 MB（WAL 0.00 MB）', handler.records[1][1])
+
+            handler.records.clear()
+            warn_dmr = types.SimpleNamespace(
+                state_db_path='logs/dmr_state.db',
+                engine=types.SimpleNamespace(plugin_dict={
+                    'render': {'class': types.SimpleNamespace(failed_tasks={'a': 1})},
+                    'uploader': {'class': types.SimpleNamespace(failed_tasks={'b': 1, 'c': 2})},
+                    'cleaner': {'class': types.SimpleNamespace(_pending_stats=(10, 2, 8, 0))},
+                }),
+            )
+            with mock.patch(
+                'DMR.WebService.metrics.collect_system_metrics',
+                return_value={'disk': {'free_gb': 42.3}, 'db': {'size_mb': 2.5, 'wal_mb': 0.75}},
+            ):
+                main_mod._log_startup_summary(warn_dmr, logger)
+
+            self.assertEqual(len(handler.records), 2)
+            self.assertEqual(handler.records[0][0], logging.WARNING)
+            self.assertIn('⚠️ 任务队列：失败渲染 1 · 失败上传 2 · 待清理源视频 8 未到期 / 2 已到期', handler.records[0][1])
+            self.assertEqual(handler.records[1][0], logging.WARNING)
+            self.assertIn('⚠️ 磁盘与状态库：数据盘剩余 42.3 GB（偏低） · 状态库 2.50 MB（WAL 0.75 MB）', handler.records[1][1])
+        finally:
+            logger.removeHandler(handler)
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()

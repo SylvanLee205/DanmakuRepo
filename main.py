@@ -117,10 +117,13 @@ def _startup_recover(config, logger, enabled=True, wait=False, min_age_minutes=2
         # 实测截断到 50% 后 ffprobe 报的时长准确、能完整解码），
         # 所以不需要像 biliup 的 .part 那样去"修复"，只要改名入库即可。
         # 必须在 recover_part 之前跑：recover_part 只认 `.part`，认不出这些。
+        _ff = {}
+        _ff_ok = False
         try:
             from tools.recover_ffmpeg_segments import recover_all as _ff_recover
             _ff = _ff_recover(config, min_age_minutes=min_age_minutes,
-                              apply_changes=True, logger=logger)
+                              apply_changes=True, logger=logger) or {}
+            _ff_ok = True
             if _ff.get("scanned"):
                 logger.info(
                     f"ffmpeg 分段恢复：扫描 {_ff['scanned']} / "
@@ -130,10 +133,13 @@ def _startup_recover(config, logger, enabled=True, wait=False, min_age_minutes=2
             logger.warning(f"ffmpeg 分段恢复跳过（不影响正常录制）: "
                            f"{type(e).__name__}: {e}")
 
+        res = {}
+        _part_ok = False
         try:
             from tools.recover_part import recover_all
             res = recover_all(cfg=config, min_age_minutes=min_age_minutes,
-                              do_render=True, do_upload=True, apply=True, logger=logger)
+                              do_render=True, do_upload=True, apply=True, logger=logger) or {}
+            _part_ok = True
             if res.get('scanned'):
                 logger.info(
                     f"中断录制恢复完成：扫描 {res['scanned']} / 恢复 {len(res['recovered'])} / "
@@ -145,6 +151,9 @@ def _startup_recover(config, logger, enabled=True, wait=False, min_age_minutes=2
                 logger.exception(e)
             except Exception:
                 pass
+
+        if _ff_ok and _part_ok and not _ff.get('scanned') and not res.get('scanned'):
+            logger.info('✅ 中断录制检查：无残留 .part 分段')
 
     if wait:
         _job()
@@ -436,6 +445,68 @@ def _verify_critical_names(logger):
         return True
 
 
+def _log_startup_summary(dmr, logger):
+    """启动完成后打印两行易读的体检摘要：任务队列 + 磁盘与状态库。
+
+    任何异常都只记 debug，绝不阻断启动。
+    """
+    try:
+        plugin_dict = getattr(getattr(dmr, 'engine', None), 'plugin_dict', None) or {}
+        render_cls = (plugin_dict.get('render') or {}).get('class')
+        uploader_cls = (plugin_dict.get('uploader') or {}).get('class')
+        cleaner_cls = (plugin_dict.get('cleaner') or {}).get('class')
+
+        fr = len(getattr(render_cls, 'failed_tasks', None) or {})
+        fu = len(getattr(uploader_cls, 'failed_tasks', None) or {})
+        _stats = getattr(cleaner_cls, '_pending_stats', (0, 0, 0, 0))
+        overdue = int(_stats[1]) if len(_stats) >= 2 else 0
+        alive = int(_stats[2]) if len(_stats) >= 3 else 0
+
+        if fr == 0 and fu == 0 and overdue == 0:
+            logger.info('✅ 任务队列：失败渲染 0 · 失败上传 0 · 待清理源视频 %d（未到期）', alive)
+        else:
+            logger.warning(
+                '⚠️ 任务队列：失败渲染 %d · 失败上传 %d · 待清理源视频 %d 未到期 / %d 已到期',
+                fr, fu, alive, overdue,
+            )
+    except Exception as e:
+        logger.debug('启动任务队列摘要跳过: %s: %s', type(e).__name__, e)
+
+    try:
+        from DMR.WebService.metrics import collect_system_metrics
+
+        m = collect_system_metrics(
+            getattr(dmr, 'engine', None),
+            ttl=0,
+            db_path=getattr(dmr, 'state_db_path', None),
+        ) or {}
+        disk = m.get('disk') or {}
+        db = m.get('db') or {}
+        free_gb = disk.get('free_gb')
+        db_mb = db.get('size_mb')
+        wal_mb = db.get('wal_mb')
+        db_txt = f'{db_mb:.2f} MB' if isinstance(db_mb, (int, float)) else '未知'
+        wal_txt = f'{wal_mb:.2f} MB' if isinstance(wal_mb, (int, float)) else '未知'
+
+        if isinstance(free_gb, (int, float)) and free_gb >= 60:
+            logger.info(
+                '✅ 磁盘与状态库：数据盘剩余 %.1f GB · 状态库 %s（WAL %s）',
+                free_gb, db_txt, wal_txt,
+            )
+        elif isinstance(free_gb, (int, float)):
+            logger.warning(
+                '⚠️ 磁盘与状态库：数据盘剩余 %.1f GB（偏低） · 状态库 %s（WAL %s）',
+                free_gb, db_txt, wal_txt,
+            )
+        else:
+            logger.warning(
+                '⚠️ 磁盘与状态库：未能读取磁盘剩余空间 · 状态库 %s（WAL %s）',
+                db_txt, wal_txt,
+            )
+    except Exception as e:
+        logger.debug('启动磁盘与状态库摘要跳过: %s: %s', type(e).__name__, e)
+
+
 def _log_build_id(logger):
     """启动时把当前 git 提交记进日志。
 
@@ -636,10 +707,11 @@ if __name__ == '__main__':
     _names_ok = _verify_critical_names(logger)
     _sw_ok, _sw_n = _verify_pipeline_switches(config, logger) or (True, 0)
     if _cfg_ok and _names_ok and _sw_ok:
-        logger.info('✅ 启动自检通过：%d 个任务（自动渲染/上传/清理全开）', _sw_n or _cfg_n)
+        logger.info('✅ 配置与开关：%d 个任务完整 · 关键模块正常 · 自动渲染/上传/清理全开', _sw_n or _cfg_n)
 
     dmr = DanmakuRepo(config, logger=logger, debug=args.debug)
     dmr.start()
+    _log_startup_summary(dmr, logger)
 
     # 注意：这里**不**再打印"已加载 N 个主播"之类的汇总横幅。
     # 因为控制台已经会逐个输出：

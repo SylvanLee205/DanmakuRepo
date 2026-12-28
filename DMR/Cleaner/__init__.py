@@ -62,6 +62,7 @@ class Cleaner():
         #    而实例化本身就会把到期的待删条目重新提交删除 —— 跑一次导入检查
         #    就可能删掉线上的源视频。检查脚本不要接这一环。
         self._rearm_enabled = bool(rearm_pending)
+        self._pending_stats = (0, 0, 0, 0)
         if self._rearm_enabled:
             try:
                 self._rearm_pending()
@@ -181,6 +182,7 @@ class Cleaner():
                 self._journal_save(alive + overdue)
 
         dropped = len(entries) - len(alive) - len(overdue)
+        self._pending_stats = (len(entries), len(overdue), len(alive), dropped)
         log_fn = self.logger.info if (overdue or dropped) else self.logger.debug
         log_fn(
             f'待删清单：{len(entries)} 条 → 已到期 {len(overdue)} 条、'
