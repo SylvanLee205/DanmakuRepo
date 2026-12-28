@@ -198,6 +198,76 @@ class DouyinDecodeTestCase(DMRTestCase):
         self.assertEqual(parsed.payloadType, 'ack')
         self.assertEqual(parsed.payload, b'ext-token')
 
+    # --- Cookie 加载与 SDK 1.0.15 参数 ------------------------------------
+
+    def test_load_douyin_cookies_formats_and_fallback(self):
+        import json
+        import os
+        import tempfile
+        from DMR.LiveAPI.danmaku.douyin import load_douyin_cookies
+
+        self.assertEqual(load_douyin_cookies(None), {})
+        self.assertEqual(load_douyin_cookies('   '), {})
+        self.assertEqual(load_douyin_cookies('Cookie: ttwid=abc; sessionid=xyz; badseg;'), {
+            'ttwid': 'abc',
+            'sessionid': 'xyz',
+        })
+        self.assertEqual(load_douyin_cookies('{"ttwid": "1", "msToken": "2"}'), {
+            'ttwid': '1',
+            'msToken': '2',
+        })
+
+        with tempfile.TemporaryDirectory() as td:
+            # 缺失文件路径静默降级匿名
+            self.assertEqual(load_douyin_cookies(os.path.join(td, 'missing.txt')), {})
+
+            # 只有注释的占位文件降级匿名
+            placeholder = os.path.join(td, 'empty.txt')
+            with open(placeholder, 'w', encoding='utf-8') as f:
+                f.write('# 注释行\n\n   # 另一行注释\n')
+            self.assertEqual(load_douyin_cookies(placeholder), {})
+
+            # Cookie 文件含注释 + 原始 Cookie 行
+            raw_fp = os.path.join(td, 'raw.txt')
+            with open(raw_fp, 'w', encoding='utf-8') as f:
+                f.write('# 仅用于测试\n"Cookie: ttwid=t1; sessionid_ss=s2"\n')
+            self.assertEqual(load_douyin_cookies(raw_fp), {
+                'ttwid': 't1',
+                'sessionid_ss': 's2',
+            })
+
+            # 浏览器扩展导出的 JSON 数组格式
+            arr_fp = os.path.join(td, 'cookies.json')
+            with open(arr_fp, 'w', encoding='utf-8') as f:
+                json.dump([{'name': 'ttwid', 'value': 'v1'}, {'name': 'msToken', 'value': 'v2'}], f)
+            self.assertEqual(load_douyin_cookies(arr_fp), {'ttwid': 'v1', 'msToken': 'v2'})
+
+            # 坏 JSON 安全降级匿名
+            bad_fp = os.path.join(td, 'bad.json')
+            with open(bad_fp, 'w', encoding='utf-8') as f:
+                f.write('{broken')
+            self.assertEqual(load_douyin_cookies(bad_fp), {})
+
+    def test_douyin_ws_params_use_sdk_1_0_15(self):
+        import asyncio
+        from urllib.parse import parse_qs, urlparse
+        from unittest import mock
+        from DMR.LiveAPI.danmaku.douyin import Douyin
+
+        self.assertEqual(Douyin.WEBCAST_SDK_VERSION, '1.0.15')
+        fake_coord = mock.Mock()
+        fake_coord.get_snapshot.return_value = {'data': [{'id_str': '1234567890123456789'}]}
+        with mock.patch('DMR.LiveAPI.danmaku.douyin.douyin_utils.get_headers', return_value={}), \
+                mock.patch('DMR.LiveAPI.coordinator.get_coordinator', return_value=fake_coord), \
+                mock.patch('DMR.LiveAPI.danmaku.douyin.utils.DouyinDanmakuUtils.get_signature', return_value='sig'), \
+                mock.patch('DMR.LiveAPI.danmaku.douyin.douyin_utils.build_request_url', side_effect=lambda u, query=None: u):
+            dy = Douyin()
+            ws_url, _ = asyncio.run(dy.get_ws_info('https://live.douyin.com/123456789012'))
+        qs = parse_qs(urlparse(ws_url).query)
+        self.assertEqual(qs.get('webcast_sdk_version'), ['1.0.15'])
+        self.assertEqual(qs.get('update_version_code'), ['1.0.15'])
+        self.assertEqual(qs.get('app_name'), ['douyin_web'])
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()

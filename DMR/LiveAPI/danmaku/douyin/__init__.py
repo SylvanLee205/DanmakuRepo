@@ -3,12 +3,12 @@
 # 2024.6.23 抖音的弹幕录制参考了 https://github.com/SecPhases/DanmakuRender/commit/fd6d85afede5845274ad699bbcdf5db98e68977e
 
 from datetime import datetime
+import os
 import threading
 import asyncio
 import gzip
 import re
 import time
-import re
 import requests
 import urllib
 import json
@@ -19,12 +19,106 @@ from google.protobuf import json_format
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from DMR.LiveAPI.douyin import douyin_utils
-from DMR.utils import split_url, cookiestr2dict, SimpleDanmaku, GiftDanmaku, EntryDanmaku
+from DMR.utils import split_url, SimpleDanmaku, GiftDanmaku, EntryDanmaku
 from .dy_pb2 import PushFrame, Response, ChatMessage, GiftMessage, MemberMessage
 from .utils import DouyinDanmakuUtils
 import aiohttp
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_cookie_str(raw: str) -> dict[str, str]:
+    """把浏览器 Cookie 字符串解析为 dict（容错空格、可选 Cookie: 前缀与无等号段）。"""
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    if text.lower().startswith('cookie:'):
+        text = text[len('cookie:'):].strip()
+    cookies: dict[str, str] = {}
+    for part in text.split(';'):
+        seg = part.strip()
+        if not seg or '=' not in seg:
+            continue
+        k, v = seg.split('=', 1)
+        k = k.strip()
+        if k:
+            cookies[k] = v.strip()
+    return cookies
+
+
+def load_douyin_cookies(source: str | None) -> dict[str, str]:
+    """加载抖音弹幕 Cookie，支持文件路径或内联字符串；空/注释/缺失均降级为空 dict。
+
+    支持三种内容格式：
+      1) JSON 对象：``{"ttwid": "...", "sessionid": "..."}``
+      2) 浏览器扩展导出的 JSON 数组：``[{"name": "...", "value": "..."}, ...]``
+      3) 原始 Cookie 字符串：``ttwid=...; sessionid=...``（可带 ``Cookie:`` 前缀）
+
+    安全约定：任何错误日志都绝不打印原始 Cookie 内容。
+    """
+    if source is None:
+        return {}
+    if isinstance(source, dict):
+        return {str(k).strip(): str(v).strip() for k, v in source.items() if str(k).strip()}
+    if not isinstance(source, str):
+        logger.warning('抖音弹幕 Cookie 参数类型无效（%s），已降级为匿名模式。', type(source).__name__)
+        return {}
+
+    text = source.strip()
+    if not text:
+        return {}
+
+    looks_like_path = (
+        '/' in text or '\\' in text or text.lower().endswith(('.json', '.txt'))
+    ) and '=' not in text
+
+    content = text
+    if os.path.isfile(text):
+        try:
+            with open(text, 'r', encoding='utf-8-sig') as f:
+                content = f.read()
+        except Exception as e:
+            logger.warning('读取抖音弹幕 Cookie 文件失败（%s），已降级为匿名模式。', type(e).__name__)
+            return {}
+    elif looks_like_path:
+        logger.debug('未找到抖音弹幕 Cookie 文件 %s，使用匿名模式。', text)
+        return {}
+
+    # 逐行剔除空行和 # 注释行，允许占位模板文件静默降级匿名
+    lines = [
+        line.strip()
+        for line in content.splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+    cleaned = '\n'.join(lines).strip()
+    if not cleaned:
+        return {}
+
+    if cleaned.startswith('{') or cleaned.startswith('['):
+        try:
+            parsed = json.loads(cleaned)
+        except Exception as e:
+            logger.warning('解析抖音弹幕 Cookie JSON 失败（%s），已降级为匿名模式。', type(e).__name__)
+            return {}
+        if isinstance(parsed, dict):
+            return {
+                str(k).strip(): str(v).strip()
+                for k, v in parsed.items()
+                if str(k).strip() and v is not None
+            }
+        if isinstance(parsed, list):
+            out: dict[str, str] = {}
+            for item in parsed:
+                if isinstance(item, dict) and item.get('name'):
+                    k = str(item['name']).strip()
+                    v = '' if item.get('value') is None else str(item['value']).strip()
+                    if k:
+                        out[k] = v
+            return out
+        logger.warning('抖音弹幕 Cookie JSON 格式不支持，已降级为匿名模式。')
+        return {}
+
+    return _parse_cookie_str(cleaned)
 
 
 def _nick(data: dict) -> str:
@@ -103,23 +197,21 @@ class GiftComboAggregator:
 class Douyin:
     heartbeat = b':\x02hb'
     heartbeatInterval = 10
+    VERSION_CODE = 180800
+    WEBCAST_SDK_VERSION = "1.0.15"
     _default_combo_aggregator = GiftComboAggregator()
 
     def __init__(self, douyin_dm_cookies:str=None) -> None:
         self._combo_aggregator = GiftComboAggregator()
-        if not douyin_dm_cookies:
-            self.headers = douyin_utils.get_headers()
+        cookies = load_douyin_cookies(douyin_dm_cookies)
+        if cookies:
+            self._using_custom_cookies = True
+            self.headers = douyin_utils.get_headers(extra_cookies=cookies)
+            has_login = bool(cookies.get('sessionid') or cookies.get('sessionid_ss'))
+            logger.debug('已加载抖音弹幕 Cookie（%d 项，含登录态=%s）', len(cookies), has_login)
         else:
-            try:
-                if douyin_dm_cookies.endswith('.json'):
-                    with open(douyin_dm_cookies, 'r', encoding='utf-8') as f:
-                        cookies = json.load(f)
-                else:
-                    cookies = cookiestr2dict(douyin_dm_cookies)
-                self.headers = douyin_utils.get_headers(extra_cookies=cookies)
-            except Exception as e:
-                logger.exception(f'解析抖音cookies错误: {e}, 使用默认cookies.')
-                self.headers = douyin_utils.get_headers()
+            self._using_custom_cookies = False
+            self.headers = douyin_utils.get_headers()
 
     async def get_ws_info(self, url, **kwargs):
         from DMR.LiveAPI.coordinator import get_coordinator
@@ -139,8 +231,8 @@ class Douyin:
                         coord.set_snapshot(room_id, payload)
                     room_info = payload['data'][0]
         USER_UNIQUE_ID = DouyinDanmakuUtils.get_user_unique_id()
-        VERSION_CODE = 180800 # https://lf-cdn-tos.bytescm.com/obj/static/webcast/douyin_live/7697.782665f8.js -> a.ry
-        WEBCAST_SDK_VERSION = "1.0.14-beta.0" # https://lf-cdn-tos.bytescm.com/obj/static/webcast/douyin_live/7697.782665f8.js -> ee.VERSION
+        VERSION_CODE = self.VERSION_CODE
+        WEBCAST_SDK_VERSION = self.WEBCAST_SDK_VERSION
         sig_params = {
             "live_id": "1",
             "aid": "6383",
@@ -166,10 +258,12 @@ class Douyin:
             logger.exception('获取抖音弹幕签名失败:')
             logger.exception(e)
         webcast5_params = {
+            "app_name": "douyin_web",
             "room_id": room_info['id_str'],
             "compress": 'gzip',
             "version_code": VERSION_CODE,
             "webcast_sdk_version": WEBCAST_SDK_VERSION,
+            "update_version_code": WEBCAST_SDK_VERSION,
             "live_id": "1",
             "did_rule": "3",
             "user_unique_id": USER_UNIQUE_ID,

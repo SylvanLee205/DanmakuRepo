@@ -42,6 +42,43 @@ class Batch3ArchTestCase(DMRTestCase):
         coord.clear_snapshots()
         self.assertIsNone(coord.get_snapshot('room1'))
 
+    def test_coordinator_ttwid_log_levels_and_throttle(self):
+        import logging
+        from DMR.LiveAPI.coordinator import PlatformCoordinator
+
+        coord = PlatformCoordinator('douyin')
+        coord_logger = logging.getLogger('DMR.LiveAPI.coordinator')
+        records = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record):
+                records.append((record.levelno, record.getMessage()))
+
+        cap = _Capture()
+        old_level = coord_logger.level
+        coord_logger.setLevel(logging.DEBUG)
+        coord_logger.addHandler(cap)
+        try:
+            with mock.patch('DMR.LiveAPI.douyin.douyin_utils.get_ttwid', return_value='fake'):
+                with mock.patch('DMR.LiveAPI.coordinator.time.monotonic', return_value=100.0):
+                    self.assertTrue(coord.maybe_refresh_ttwid(min_interval=60.0, warn_window=600.0, warn_threshold=3))
+                # 节流窗口内不重复刷新
+                with mock.patch('DMR.LiveAPI.coordinator.time.monotonic', return_value=120.0):
+                    self.assertFalse(coord.maybe_refresh_ttwid(min_interval=60.0, warn_window=600.0, warn_threshold=3))
+                with mock.patch('DMR.LiveAPI.coordinator.time.monotonic', return_value=200.0):
+                    self.assertTrue(coord.maybe_refresh_ttwid(min_interval=60.0, warn_window=600.0, warn_threshold=3))
+                with mock.patch('DMR.LiveAPI.coordinator.time.monotonic', return_value=300.0):
+                    self.assertTrue(coord.maybe_refresh_ttwid(min_interval=60.0, warn_window=600.0, warn_threshold=3))
+        finally:
+            coord_logger.removeHandler(cap)
+            coord_logger.setLevel(old_level)
+
+        self.assertEqual(len(records), 3)
+        self.assertEqual(records[0][0], logging.DEBUG)
+        self.assertEqual(records[1][0], logging.DEBUG)
+        self.assertEqual(records[2][0], logging.WARNING)
+        self.assertIn('连续 3 次', records[2][1])
+
     def test_webmssdk_cached_in_memory(self):
         from DMR.LiveAPI.danmaku.douyin import utils as dy_utils
 

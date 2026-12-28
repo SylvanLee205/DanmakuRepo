@@ -70,6 +70,7 @@ class PlatformCoordinator:
         self._snapshots: dict[str, tuple[float, Any]] = {}
         self._ttwid_refresh_lock = threading.Lock()
         self._last_ttwid_refresh = 0.0
+        self._ttwid_refresh_times: list[float] = []
 
     def acquire(self, timeout: float = 5.0) -> bool:
         return self.bucket.acquire(1.0, timeout=timeout)
@@ -99,8 +100,14 @@ class PlatformCoordinator:
         with self._snap_lock:
             self._snapshots.clear()
 
-    def maybe_refresh_ttwid(self, min_interval: float = 60.0) -> bool:
-        """空响应/风控时触发全局节流的 ttwid 刷新（min_interval 秒内最多 1 次）。"""
+    def maybe_refresh_ttwid(self, min_interval: float = 60.0,
+                            warn_window: float = 600.0,
+                            warn_threshold: int = 3) -> bool:
+        """空响应/风控时触发全局节流的 ttwid 刷新（min_interval 秒内最多 1 次）。
+
+        单次成功刷新记 DEBUG，避免终端被正常的偶发自愈刷屏；
+        只有 ``warn_window`` 秒内累计达到 ``warn_threshold`` 次才升级为 WARNING。
+        """
         if self.platform != 'douyin':
             return False
         now = time.monotonic()
@@ -108,10 +115,26 @@ class PlatformCoordinator:
             if now - self._last_ttwid_refresh < min_interval:
                 return False
             self._last_ttwid_refresh = now
+            self._ttwid_refresh_times = [
+                ts for ts in self._ttwid_refresh_times
+                if now - ts <= warn_window
+            ]
+            self._ttwid_refresh_times.append(now)
+            recent_count = len(self._ttwid_refresh_times)
         try:
             from DMR.LiveAPI.douyin import douyin_utils
             douyin_utils.get_ttwid(force_refresh=True)
-            logger.info('抖音接口返回空数据，已全局刷新 ttwid。')
+            window_min = max(1, int(warn_window // 60))
+            if recent_count >= warn_threshold:
+                logger.warning(
+                    '抖音接口近 %d 分钟内连续 %d 次返回空数据，已全局刷新 ttwid（请关注风控状态）。',
+                    window_min, recent_count,
+                )
+            else:
+                logger.debug(
+                    '抖音接口返回空数据，已全局刷新 ttwid（近 %d 分钟第 %d 次）。',
+                    window_min, recent_count,
+                )
             return True
         except Exception as e:                                   # noqa: BLE001
             logger.warning(f'全局刷新抖音 ttwid 失败: {e}')
