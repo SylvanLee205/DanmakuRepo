@@ -30,6 +30,7 @@
            http:// 或 http://<内网IP> 会被系统主动屏蔽 —— 这是系统行为，
            不是表单写错了。 #}
         <form method="post" action="{{ url_for('login') }}">
+            <input type="hidden" name="next" value="{{ request.args.get('next', '') }}">
             <label class="sr-only" for="username">用户名</label>
             <input type="text" id="username" name="username"
                    placeholder="用户名" required

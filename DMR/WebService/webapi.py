@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import threading
 import queue
@@ -10,7 +12,10 @@ import sys
 import time
 import yaml
 import glob
-from flask import Flask, request, render_template, redirect, url_for, flash, session, send_from_directory
+from flask import (
+    Flask, Response, request, render_template, redirect,
+    url_for, flash, session, send_from_directory, stream_with_context,
+)
 from functools import wraps
 from datetime import datetime, timedelta
 
@@ -26,6 +31,7 @@ from .console_tail import (
     scan_last_heartbeat,
     tail_log,
 )
+from .metrics import collect_system_metrics
 
 
 # ──────────────────────────────────────────────────────────────
@@ -177,6 +183,8 @@ def humanize_ago(ts, now=None, what='开播'):
 #: 是白烧 IO —— 「最后开播」的粒度是分钟级，缓存半分钟完全够用。
 _DIR_MTIME_TTL = 30
 _dir_mtime_cache = {}
+_dir_mtime_lock = threading.Lock()
+_restart_lock = threading.Lock()
 
 
 #: 录制产物文件名里内嵌的开播时刻：``主播-2026年12月12日07点32分.ts``。
@@ -259,13 +267,15 @@ def newest_start_in_dir(path, ttl=None, now=None):
         ttl = _DIR_MTIME_TTL
     now = time.time() if now is None else now
     if ttl > 0:
-        hit = _dir_mtime_cache.get(path)
-        if hit and (now - hit[0]) < ttl:
-            return hit[1]
+        with _dir_mtime_lock:
+            hit = _dir_mtime_cache.get(path)
+            if hit and (now - hit[0]) < ttl:
+                return hit[1]
     val = _scan_newest_start(path)
-    if len(_dir_mtime_cache) > 500:
-        _dir_mtime_cache.clear()
-    _dir_mtime_cache[path] = (now, val)
+    with _dir_mtime_lock:
+        if len(_dir_mtime_cache) > 500:
+            _dir_mtime_cache.clear()
+        _dir_mtime_cache[path] = (now, val)
     return val
 
 
@@ -398,7 +408,8 @@ class WebApi:
         @wraps(f)
         def decorated_function(*args, **kwargs):
             if self.force_login and 'logged_in' not in session:
-                return redirect(url_for('login', next=request.url))
+                nxt = request.full_path.rstrip('?')
+                return redirect(url_for('login', next=nxt))
             return f(*args, **kwargs)
         return decorated_function
 
@@ -430,6 +441,24 @@ class WebApi:
             SESSION_COOKIE_HTTPONLY=True,
             SESSION_COOKIE_SAMESITE='Lax',
         )
+
+        # ── 基础同源 CSRF 防护 ─────────────────────────────────────────
+        # 当浏览器携带 Origin / Referer 时，要求其 host 与当前请求一致；
+        # 不带这些头的本地/测试客户端（如 test_client）保持兼容。
+        @app.before_request
+        def _csrf_origin_check():
+            if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+                origin = request.headers.get('Origin') or ''
+                referer = request.headers.get('Referer') or ''
+                src = origin or referer
+                if src:
+                    from urllib.parse import urlparse
+                    parsed = urlparse(src)
+                    if parsed.netloc and parsed.netloc != request.host:
+                        self.logger.warning(
+                            f'拦截跨站 {request.method} 请求：{request.path} '
+                            f'origin/referer={src!r} host={request.host!r}')
+                        return {'status': 'error', 'message': 'Cross-origin request rejected.'}, 403
 
         # ── 「登录一次就长期有效」 ─────────────────────────────────────
         # 这个 WebUI 只能经 Tailscale（100.64.0.0/10）访问，暴露面本来就极小；
@@ -489,8 +518,8 @@ class WebApi:
                     # 无条件长期有效：见上面 PERMANENT_SESSION_LIFETIME 的说明。
                     # 想「关掉浏览器就退出」的话，用右上角的「退出」清 Cookie。
                     session.permanent = True
-                    # 登录后跳回原来想去的页面（被 login_required 拦截时带过来的）
-                    nxt = request.args.get('next') or ''
+                    # 登录后跳回原来想去的页面（表单 hidden next 优先，其次 URL 查询参数）
+                    nxt = request.form.get('next') or request.args.get('next') or ''
                     # 只接受站内相对路径，挡掉 //evil.com 这种开放重定向
                     if nxt.startswith('/') and not nxt.startswith('//'):
                         return redirect(nxt)
@@ -512,14 +541,13 @@ class WebApi:
                 return self.get_tasks_data()
             return render_template('index.html', **self.get_tasks_data())
 
-        # 保留之前的兼容性
+        # 2026-12-28 安全加固：禁用无校验的任意内部消息注入接口。
+        # 原实现直接 PipeMessage(**req_data['data']) 塞进引擎队列，可触发任意命令执行
+        # （uploader/subprocess）或文件删除（cleaner）。WebUI 前端从未使用此接口。
         @app.route('/api/put_message', methods=['POST'])
         @self.login_required
         def api_v1_func():
-            req_data = request.get_json()
-            message = PipeMessage(**req_data['data'])
-            self.send_queue.put(message)
-            return 'success', 200
+            return {'status': 'error', 'message': 'Endpoint disabled for security.'}, 403
 
         @app.route('/tasks')
         @self.login_required
@@ -529,7 +557,18 @@ class WebApi:
         @app.route('/api/tasks')
         @self.login_required
         def tasks_api():
-            return self.get_tasks_data()
+            data = self.get_tasks_data()
+            body = json.dumps(data, ensure_ascii=False, separators=(',', ':'), sort_keys=True)
+            etag = f'"{hashlib.md5(body.encode("utf-8")).hexdigest()}"'
+            inm = request.headers.get('If-None-Match') or ''
+            if etag in inm:
+                return Response(status=304, headers={'ETag': etag})
+            return Response(body, mimetype='application/json', headers={'ETag': etag})
+
+        @app.route('/api/metrics')
+        @self.login_required
+        def metrics_api():
+            return collect_system_metrics(self.engine)
 
         # ──────────────────────────────────────────────────────
         # 控制台 / 运行状态 / 重启（2026-12-23）
@@ -547,6 +586,55 @@ class WebApi:
         @self.login_required
         def runtime_status_api():
             return self.get_runtime_status()
+
+        @app.route('/api/events/console')
+        @self.login_required
+        def console_sse_api():
+            level = (request.args.get('level') or 'info').lower()
+            if level not in ('info', 'debug'):
+                level = 'info'
+            name = request.args.get('file') or ''
+            raw_offset = request.args.get('offset')
+            try:
+                offset = int(raw_offset) if raw_offset not in (None, '') else None
+            except (TypeError, ValueError):
+                offset = None
+            try:
+                limit = max(1, min(int(request.args.get('limit') or 300), 1000))
+            except (TypeError, ValueError):
+                limit = 300
+            once = request.args.get('once') in ('1', 'true', 'yes')
+
+            def _gen():
+                cur_name = name
+                cur_offset = offset
+                first = True
+                last_sent = time.monotonic()
+                deadline = time.monotonic() + 300.0
+                while True:
+                    d = self.get_console_tail(
+                        name=cur_name, offset=cur_offset, level=level, limit=limit)
+                    cur_name = d.get('file') or ''
+                    cur_offset = d.get('offset')
+                    if first or d.get('reset') or d.get('lines'):
+                        first = False
+                        last_sent = time.monotonic()
+                        yield f'event: tail\ndata: {json.dumps(d, ensure_ascii=False)}\n\n'
+                    elif time.monotonic() - last_sent >= 15.0:
+                        last_sent = time.monotonic()
+                        yield ': keepalive\n\n'
+                    if once or self.stoped or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.2 if d.get('more') else 0.5)
+
+            return Response(
+                stream_with_context(_gen()),
+                mimetype='text/event-stream',
+                headers={
+                    'Cache-Control': 'no-cache',
+                    'X-Accel-Buffering': 'no',
+                },
+            )
 
         @app.route('/api/console/tail')
         @self.login_required
@@ -575,8 +663,11 @@ class WebApi:
         @app.route('/api/check_config', methods=['POST'])
         @self.login_required
         def check_config_api():
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or 'content' not in payload:
+                return {'valid': False, 'message': '请求体必须为包含 content 的 JSON'}, 400
             try:
-                content = request.json.get('content')
+                content = payload.get('content')
                 yaml.safe_load(content)
                 return {'valid': True, 'message': '配置文件格式正确 (Valid YAML)'}
             except Exception as e:
@@ -952,9 +1043,12 @@ class WebApi:
                     check_result = f"YAML Error: {e}"
 
                 if action == 'save':
-                    if filename and filename.startswith('example-'):
-                        flash('示例文件不支持修改。', 'error')
-                        return redirect(url_for('config_list'))
+                    if filename and (filename.startswith('example-') or filename.lower() == 'global.yml'):
+                        flash('全局配置或示例文件不支持通过 WebUI 修改。', 'error')
+                        return redirect(url_for('config_list')), 403
+                    if new_filename and new_filename.lower() == 'global.yml':
+                        flash('不允许覆盖全局配置文件 global.yml。', 'error')
+                        return redirect(url_for('config_list')), 403
 
                     if valid:
                         if not new_filename.endswith('.yml'):
@@ -1008,9 +1102,9 @@ class WebApi:
                 flash('非法的配置文件名。', 'error')
                 return redirect(url_for('config_list'))
             if filename:
-                if filename.startswith('example-'):
-                    flash('示例文件不支持删除。', 'error')
-                    return redirect(url_for('config_list'))
+                if filename.startswith('example-') or filename.lower() == 'global.yml':
+                    flash('全局配置或示例文件不支持删除。', 'error')
+                    return redirect(url_for('config_list')), 403
                 
                 filepath = os.path.join(config_dir, filename)
                 if os.path.exists(filepath):
@@ -1203,20 +1297,25 @@ class WebApi:
         counts = {'recording': 0, 'render_queue': 0, 'upload_queue': 0,
                   'failed_renders': 0, 'failed_uploads': 0}
         try:
+            from contextlib import nullcontext
             plugins = (getattr(self.engine, 'plugin_dict', None) or {}) if self.engine else {}
             dl = (plugins.get('downloader') or {}).get('class')
             if dl is not None:
-                for task in (getattr(dl, 'download_tasks', None) or {}).values():
+                with getattr(dl, '_lock', nullcontext()):
+                    dl_tasks = list((getattr(dl, 'download_tasks', None) or {}).values())
+                for task in dl_tasks:
                     if not getattr(task, 'stoped', True):
                         counts['recording'] += 1
             rn = (plugins.get('render') or {}).get('class')
             if rn is not None:
-                counts['render_queue'] = len(getattr(rn, 'render_tasks', None) or {})
-                counts['failed_renders'] = len(getattr(rn, 'failed_tasks', None) or {})
+                with getattr(rn, '_lock', nullcontext()):
+                    counts['render_queue'] = len(getattr(rn, 'render_tasks', None) or {})
+                    counts['failed_renders'] = len(getattr(rn, 'failed_tasks', None) or {})
             up = (plugins.get('uploader') or {}).get('class')
             if up is not None:
-                counts['upload_queue'] = len(getattr(up, 'upload_tasks', None) or {})
-                counts['failed_uploads'] = len(getattr(up, 'failed_tasks', None) or {})
+                with getattr(up, '_lock', nullcontext()):
+                    counts['upload_queue'] = len(getattr(up, 'upload_tasks', None) or {})
+                    counts['failed_uploads'] = len(getattr(up, 'failed_tasks', None) or {})
         except Exception as e:                                # noqa: BLE001
             self.logger.warning(f'读取队列计数失败：{e}')
 
@@ -1240,6 +1339,7 @@ class WebApi:
             'memory_mb': mem_mb,
             'log': log_info,
             'counts': counts,
+            'metrics': collect_system_metrics(self.engine),
         }
 
     def get_console_tail(self, *, name: str = '', offset=None, level: str = 'info',
@@ -1276,20 +1376,21 @@ class WebApi:
             return {'ok': False, 'message': '找不到 tools/restart_dmr.py，无法重启。'}
         marker = os.path.join(TEMP, 'webui_restart.ts')
         now = time.time()
-        try:
-            if os.path.exists(marker):
-                with open(marker, 'r', encoding='utf-8') as f:
-                    last = float((f.read() or '').strip() or 0)
-                if 0 <= now - last < 60:
-                    return {'ok': False,
-                            'message': '重启流程刚被触发过（1 分钟内不重复执行），请稍候。'}
-        except (OSError, ValueError):
-            pass
-        try:
-            os.makedirs(TEMP, exist_ok=True)
-            _atomic_write_text(marker, str(now))
-        except OSError as e:
-            self.logger.debug(f'写入重启标记失败（忽略）：{e}')
+        with _restart_lock:
+            try:
+                if os.path.exists(marker):
+                    with open(marker, 'r', encoding='utf-8') as f:
+                        last = float((f.read() or '').strip() or 0)
+                    if 0 <= now - last < 60:
+                        return {'ok': False,
+                                'message': '重启流程刚被触发过（1 分钟内不重复执行），请稍候。'}
+            except (OSError, ValueError):
+                pass
+            try:
+                os.makedirs(TEMP, exist_ok=True)
+                _atomic_write_text(marker, str(now))
+            except OSError as e:
+                self.logger.debug(f'写入重启标记失败（忽略）：{e}')
         try:
             os.makedirs('logs', exist_ok=True)
         except OSError:
@@ -1314,12 +1415,15 @@ class WebApi:
                            '约 10~60 秒后本页自动恢复。'}
 
     def get_tasks_data(self):
+        from contextlib import nullcontext
         # Get Recording Tasks
         recording_tasks = []
         if self.engine and 'downloader' in self.engine.plugin_dict:
             downloader = self.engine.plugin_dict['downloader']['class']
             if downloader:
-                for taskname, task in downloader.download_tasks.items():
+                with getattr(downloader, '_lock', nullcontext()):
+                    dl_items = list(downloader.download_tasks.items())
+                for taskname, task in dl_items:
                     # Basic info
                     status = 1 if not getattr(task, 'stoped', True) else 0
                     # 未开播时「时长」列给一个破折号，而不是再写一遍「未开播」——
@@ -1358,7 +1462,10 @@ class WebApi:
         if self.engine and 'uploader' in self.engine.plugin_dict:
             uploader = self.engine.plugin_dict['uploader']['class']
             if uploader:
-                for uuid, task in uploader.upload_tasks.items():
+                with getattr(uploader, '_lock', nullcontext()):
+                    up_items = list(uploader.upload_tasks.items())
+                    up_failed = list(uploader.failed_tasks.items())
+                for uuid, task in up_items:
                     upload_tasks_list.append({
                         'files': [{'name': os.path.basename(f.path)} for f in task.get('files', [])],
                         'account': task.get('args', {}).get('account', 'Unknown'),
@@ -1367,7 +1474,7 @@ class WebApi:
                         'status': task.get('status', 'waiting')
                     })
                 
-                for uuid, task in uploader.failed_tasks.items():
+                for uuid, task in up_failed:
                     failed_tasks_list.append({
                         'uuid': uuid,
                         'files': [{'name': os.path.basename(f.path)} for f in task.get('files', [])],
@@ -1382,7 +1489,10 @@ class WebApi:
         if self.engine and 'render' in self.engine.plugin_dict:
             render = self.engine.plugin_dict['render']['class']
             if render:
-                for uuid, task in render.render_tasks.items():
+                with getattr(render, '_lock', nullcontext()):
+                    rn_items = list(render.render_tasks.items())
+                    rn_failed = list(render.failed_tasks.items())
+                for uuid, task in rn_items:
                     video_path = task.get('video').path if task.get('video') else 'Unknown'
                     render_tasks_list.append({
                         'video': os.path.basename(video_path),
@@ -1391,7 +1501,7 @@ class WebApi:
                         'status': task.get('status', 'waiting')
                     })
                 
-                for uuid, task in render.failed_tasks.items():
+                for uuid, task in rn_failed:
                     video_path = task.get('video').path if task.get('video') else 'Unknown'
                     failed_renders_list.append({
                         'uuid': uuid,
@@ -1410,9 +1520,10 @@ class WebApi:
 
     def start_helper(self):
         try:
+            from werkzeug.serving import make_server
             self.webapp = self.create_app()
-            self.webapp.run(host=self.host, port=self.port,
-                            debug=False, use_reloader=False)
+            self._server = make_server(self.host, self.port, self.webapp, threaded=True)
+            self._server.serve_forever()
         except OSError as e:
             # 最常见的两个：端口被占（10048/10013）、没有绑定该地址的权限。
             # 这个函数跑在 daemon 线程里，异常默认只会往 stderr 吐一段 traceback，
@@ -1426,6 +1537,7 @@ class WebApi:
             self.logger.error(f'Web UI 启动异常：{type(e).__name__}: {e}')
 
     def start(self):
+        self._server = None
         self.webapp_thread = threading.Thread(target=self.start_helper,
                                              daemon=True,
                                              name='DMR-WebUI')
@@ -1435,6 +1547,11 @@ class WebApi:
 
     def stop(self):
         self.stoped = True
-        # Flask 用 .run() 起来时没有干净的停止方式；线程是 daemon，
-        # 主进程退出时它会跟着结束。要做到真正可控得换 waitress/gunicorn，
-        # 但那会多一个依赖，而这里的需求只是"别拖住进程退出"。
+        srv = getattr(self, '_server', None)
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception as e:                               # noqa: BLE001
+                self.logger.debug(f'关闭 WebUI server 失败: {e}')
+            self._server = None

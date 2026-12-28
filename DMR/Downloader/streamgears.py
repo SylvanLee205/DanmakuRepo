@@ -102,7 +102,7 @@ class StreamgearsDownloader():
             guard = RecordGuard(
                 taskname=self.taskname,
                 ffmpeg=ToolsList.get('ffmpeg'),
-                enable_resolution=self.kwargs.get('segment_on_resolution_change', True),
+                enable_resolution=False,  # stream-gears 输出 FLV，而非 MPEG-TS
                 enable_health=self.kwargs.get('discard_bad_stream', True),
             )
             while not self.stoped:

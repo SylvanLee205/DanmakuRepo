@@ -1,6 +1,7 @@
 import queue
 import logging
 import threading
+import time
 
 from .Cleaner import Cleaner
 from .Downloader import Downloader
@@ -203,14 +204,30 @@ class DMREngine():
             self.logger.debug(f'Task {taskname} not exists.')
 
     def stop(self):
-        self.stoped = True
+        # 1) 先通知所有任务退出，但保持 _pipeRecvMonitor 仍在运行，
+        #    这样任务 onExit() 发回的 stoptask 消息才能被路由到 downloader。
+        task_threads = []
         for taskname in list(self.task_dict.keys()):
+            entry = self.task_dict.get(taskname)
+            t_obj = entry.get('class') if isinstance(entry, dict) else None
+            t_thread = getattr(t_obj, '_piperecvprocess', None)
+            if t_thread is not None and t_thread.is_alive():
+                task_threads.append(t_thread)
             self.del_task(taskname)
+        deadline = time.monotonic() + 2.0
+        for th in task_threads:
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining <= 0:
+                break
+            th.join(timeout=remaining)
+        # 2) 再停止各插件
         for name in list(self.plugin_dict.keys()):
             try:
                 self.plugin_dict[name]['class'].stop()
             except Exception as e:
                 self.logger.exception(e)
+        # 3) 最后关闭引擎自身接收线程
+        self.stoped = True
         self.task_dict.clear()
         self.plugin_dict.clear()
         # 未 start() 过时 recv_queue 为 None：此时没有接收线程需要唤醒，

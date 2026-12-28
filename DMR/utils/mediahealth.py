@@ -17,8 +17,10 @@
 """
 from __future__ import annotations
 
+import math
 import re
 import subprocess
+import threading
 
 _RE_MB_ERROR = re.compile(r'error while decoding MB')
 _RE_CONCEAL = re.compile(r'concealing (\d+) DC')
@@ -34,41 +36,119 @@ DEFAULT_MB_ERRORS = 15
 DEFAULT_CONCEAL_MACROBLOCKS = _MACROBLOCKS_PER_FRAME * 3
 
 
+def macroblocks_for_resolution(width: int = 0, height: int = 0) -> int:
+    """按实际分辨率计算单帧宏块数；拿不到分辨率时回退到 1088x1920 基准。"""
+    if width and height and width > 0 and height > 0:
+        return max(1, math.ceil(width / 16) * math.ceil(height / 16))
+    return _MACROBLOCKS_PER_FRAME
+
+
+def _run_decode_probe(cmd: list[str], timeout: int, *,
+                      mb_per_frame: int = _MACROBLOCKS_PER_FRAME,
+                      early_mb_limit: int = 0,
+                      early_conceal_limit: int = 0,
+                      cancel_event: threading.Event | None = None) -> dict:
+    """流式读取 ffmpeg stderr 统计解码错误，达到阈值或取消时立即终止子进程。"""
+    result = {'mb_errors': 0, 'concealed': 0, 'conceal_ratio': 0.0, 'lines': 0,
+              'timed_out': False, 'error': ''}
+    timed_out = threading.Event()
+    proc = None
+    timer = None
+    mb_errors = 0
+    concealed = 0
+    lines = 0
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            text=True, errors='ignore',
+        )
+
+        def _kill_on_timeout():
+            timed_out.set()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+        if timeout and timeout > 0:
+            timer = threading.Timer(timeout, _kill_on_timeout)
+            timer.daemon = True
+            timer.start()
+
+        if proc.stderr is not None:
+            for line in proc.stderr:
+                if cancel_event is not None and cancel_event.is_set():
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    break
+                if line.strip():
+                    lines += 1
+                if _RE_MB_ERROR.search(line):
+                    mb_errors += 1
+                m = _RE_CONCEAL.search(line)
+                if m:
+                    concealed += int(m.group(1))
+                if ((early_mb_limit and mb_errors >= early_mb_limit)
+                        or (early_conceal_limit and concealed >= early_conceal_limit)):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    break
+    except Exception as e:                      # noqa: BLE001 - 体检不能影响主流程
+        result['error'] = str(e)
+        return result
+    finally:
+        if timer is not None:
+            timer.cancel()
+        if proc is not None:
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+
+    if timed_out.is_set():
+        result['timed_out'] = True
+        result['error'] = 'timeout'
+        return result
+
+    result['mb_errors'] = mb_errors
+    result['concealed'] = concealed
+    result['conceal_ratio'] = concealed / mb_per_frame if concealed else 0.0
+    result['lines'] = lines
+    return result
+
+
 def probe_decode_errors(ffmpeg: str, path: str, seconds: int = 45,
-                        timeout: int = 180, seek: float = 0.0) -> dict:
+                        timeout: int = 180, seek: float = 0.0,
+                        width: int = 0, height: int = 0,
+                        cancel_event: threading.Event | None = None) -> dict:
     """解码文件（可从 ``seek`` 秒处开始）若干秒，返回错误统计。
 
     返回的 dict：``mb_errors`` / ``concealed`` / ``conceal_ratio`` / ``lines`` /
     ``timed_out`` / ``error``（异常信息，正常为空串）。
     """
-    result = {'mb_errors': 0, 'concealed': 0, 'conceal_ratio': 0.0, 'lines': 0,
-              'timed_out': False, 'error': ''}
     if not ffmpeg or not path:
-        result['error'] = 'no ffmpeg/path'
-        return result
+        return {'mb_errors': 0, 'concealed': 0, 'conceal_ratio': 0.0, 'lines': 0,
+                'timed_out': False, 'error': 'no ffmpeg/path'}
     cmd = [ffmpeg, '-hide_banner', '-v', 'error']
     if seek and seek > 0:
-        # 放在 -i 前面 = 快速定位（ts 没有索引，会退化成正向扫描，但能用）
         cmd += ['-ss', f'{seek:.3f}']
-    cmd += ['-t', str(seconds), '-i', path, '-an', '-f', 'null', '-']
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              errors='ignore', timeout=timeout)
-        err = proc.stderr or ''
-    except subprocess.TimeoutExpired:
-        result['timed_out'] = True
-        result['error'] = 'timeout'
-        return result
-    except Exception as e:                      # noqa: BLE001 - 体检不能影响主流程
-        result['error'] = str(e)
-        return result
-
-    result['mb_errors'] = len(_RE_MB_ERROR.findall(err))
-    concealed = sum(int(x) for x in _RE_CONCEAL.findall(err))
-    result['concealed'] = concealed
-    result['conceal_ratio'] = concealed / _MACROBLOCKS_PER_FRAME if concealed else 0.0
-    result['lines'] = len([x for x in err.splitlines() if x.strip()])
-    return result
+    cmd += ['-i', path, '-t', str(seconds), '-an', '-sn', '-dn', '-f', 'null', '-']
+    mb_per_frame = macroblocks_for_resolution(width, height)
+    return _run_decode_probe(
+        cmd, timeout, mb_per_frame=mb_per_frame,
+        early_mb_limit=DEFAULT_MB_ERRORS,
+        early_conceal_limit=mb_per_frame * 3,
+        cancel_event=cancel_event,
+    )
 
 
 def is_bad(stats: dict, mb_errors: int = DEFAULT_MB_ERRORS,
@@ -92,36 +172,23 @@ def is_bad(stats: dict, mb_errors: int = DEFAULT_MB_ERRORS,
 FULL_MB_ERRORS = 60
 
 
-def probe_full_decode_errors(ffmpeg: str, path: str, timeout: int = 300) -> dict:
+def probe_full_decode_errors(ffmpeg: str, path: str, timeout: int = 300,
+                             width: int = 0, height: int = 0) -> dict:
     """从头到尾顺序解码整个文件并统计错误（不做 seek，不受时间戳回跳影响）。
 
-    返回结构与 :func:`probe_decode_errors` 相同。耗时约等于解码全片
-    （46 分钟 1088x1920 的抖音 TS 实测约 50 秒），只应在复核嫌疑文件时调用。
+    返回结构与 :func:`probe_decode_errors` 相同。流式读取 stderr，一旦超过
+    ``FULL_MB_ERRORS`` 或掩盖阈值立即终止 ffmpeg，不必等全片解完。
     """
-    result = {'mb_errors': 0, 'concealed': 0, 'conceal_ratio': 0.0, 'lines': 0,
-              'timed_out': False, 'error': ''}
     if not ffmpeg or not path:
-        result['error'] = 'no ffmpeg/path'
-        return result
-    cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-i', path, '-an', '-f', 'null', '-']
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              errors='ignore', timeout=timeout)
-        err = proc.stderr or ''
-    except subprocess.TimeoutExpired:
-        result['timed_out'] = True
-        result['error'] = 'timeout'
-        return result
-    except Exception as e:                      # noqa: BLE001 - 体检不能影响主流程
-        result['error'] = str(e)
-        return result
-
-    result['mb_errors'] = len(_RE_MB_ERROR.findall(err))
-    concealed = sum(int(x) for x in _RE_CONCEAL.findall(err))
-    result['concealed'] = concealed
-    result['conceal_ratio'] = concealed / _MACROBLOCKS_PER_FRAME if concealed else 0.0
-    result['lines'] = len([x for x in err.splitlines() if x.strip()])
-    return result
+        return {'mb_errors': 0, 'concealed': 0, 'conceal_ratio': 0.0, 'lines': 0,
+                'timed_out': False, 'error': 'no ffmpeg/path'}
+    cmd = [ffmpeg, '-hide_banner', '-v', 'error', '-i', path, '-an', '-sn', '-dn', '-f', 'null', '-']
+    mb_per_frame = macroblocks_for_resolution(width, height)
+    return _run_decode_probe(
+        cmd, timeout, mb_per_frame=mb_per_frame,
+        early_mb_limit=FULL_MB_ERRORS,
+        early_conceal_limit=mb_per_frame * 3,
+    )
 
 
 def is_bad_full(stats: dict, mb_errors: int = FULL_MB_ERRORS,

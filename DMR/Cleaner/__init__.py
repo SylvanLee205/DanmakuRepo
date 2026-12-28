@@ -11,6 +11,8 @@ from typing import Tuple
 from DMR.utils import *
 
 
+from DMR.paths import DANMAKU_SUBDIR
+
 #: 弹幕版产物所在的目录后缀（渲染输出目录 `xxx（弹幕版）/`）
 DM_VIDEO_DIR_MARK = '（弹幕版）'
 
@@ -25,7 +27,11 @@ def is_dm_video_path(path) -> bool:
     if not path:
         return False
     try:
-        return DM_VIDEO_DIR_MARK in os.path.normpath(str(path))
+        norm = os.path.normpath(str(path))
+        if DM_VIDEO_DIR_MARK in norm:
+            return True
+        parts = norm.split(os.sep)
+        return DANMAKU_SUBDIR in parts
     except Exception:                                         # noqa: BLE001
         return False
 
@@ -44,6 +50,8 @@ class Cleaner():
 
         self._piperecvprocess = None
         self.clean_executors = ThreadPoolExecutor(max_workers=1)
+        self._timers_lock = threading.Lock()
+        self._timers = set()
         # ⚠️ 2026-10-19：必须用 RLock。add_task 已持有这把锁，
         #    而它里面调的 _journal_add 也要拿同一把。
         #    普通 Lock 不可重入 → 自死锁（第一版就是这么挂住的）。
@@ -93,6 +101,8 @@ class Cleaner():
             tmp = p + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(entries, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, p)   # 原子替换，避免半截文件
         except Exception as e:
             self.logger.error(f'写待删清单失败: {type(e).__name__}: {e}')
@@ -281,9 +291,23 @@ class Cleaner():
                     self.logger.warning(
                         f'延迟清理的 method={method} 目前**不支持落盘**'
                         f'（只有 delete 支持）。进程重启后这次清理会丢失。')
-                _t = threading.Timer(_delay, self.clean_executors.submit,
-                                     args=(self._clean_subprocess, task))
+                def _run_delayed(_t_task=task):
+                    if not self.stoped:
+                        self.clean_executors.submit(self._clean_subprocess, _t_task)
+
+                _t = threading.Timer(_delay, _run_delayed)
                 _t.daemon = True
+                with self._timers_lock:
+                    self._timers.add(_t)
+
+                def _wrapper(_fn=_run_delayed, _timer=_t):
+                    try:
+                        _fn()
+                    finally:
+                        with self._timers_lock:
+                            self._timers.discard(_timer)
+
+                _t.function = _wrapper
                 _t.start()
             else:
                 self.clean_executors.submit(self._clean_subprocess, task)
@@ -350,6 +374,11 @@ class Cleaner():
                 cleaned_files.append((src, _has_dm))
                 
                 for f in files:
+                    if is_dm_video_path(f):
+                        self.logger.error(
+                            f'拒绝清理弹幕版（按规则永不清理，method={method}）: {f}'
+                            f' —— 触发方: {task.get("source")}；请检查 clean_args 配置。')
+                        continue
                     if method == 'move':
                         from .move import move
                         move.move(f, dst)
@@ -394,3 +423,15 @@ class Cleaner():
             
     def stop(self):
         self.stoped = True
+        with self._timers_lock:
+            timers = list(self._timers)
+            self._timers.clear()
+        for t in timers:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+        try:
+            self.clean_executors.shutdown(wait=False)
+        except Exception:
+            pass

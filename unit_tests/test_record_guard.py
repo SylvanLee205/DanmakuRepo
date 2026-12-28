@@ -403,7 +403,7 @@ class TestSourceHealthGate(DMRTestCase):
         good = {'mb_errors': 0, 'concealed': 0, 'lines': 0,
                 'timed_out': False, 'error': ''}
         with mock.patch('DMR.Render.dmrender.probe_decode_errors', return_value=good), \
-                mock.patch('DMR.Render.dmrender.FFprobe.get_media_duration',
+                mock.patch('DMR.Render.dmrender.FFprobe.get_duration',
                            return_value=0):
             self.render._source_health_gate(self.src)
 
@@ -413,7 +413,7 @@ class TestSourceHealthGate(DMRTestCase):
                 'timed_out': False, 'error': ''}
         with mock.patch('DMR.Render.dmrender.probe_decode_errors',
                         return_value=good) as probe, \
-                mock.patch('DMR.Render.dmrender.FFprobe.get_media_duration',
+                mock.patch('DMR.Render.dmrender.FFprobe.get_duration',
                            return_value=0):
             self.render._source_health_gate(self.src)
             self.render._source_health_gate(self.src)
@@ -432,12 +432,12 @@ class TestSourceHealthGate(DMRTestCase):
         bad = {'mb_errors': 60, 'concealed': 30000, 'lines': 40,
                'timed_out': False, 'error': ''}
 
-        def fake_probe(ffmpeg, path, seconds=45, timeout=180, seek=0.0):
+        def fake_probe(ffmpeg, path, seconds=45, timeout=180, seek=0.0, **kwargs):
             return bad if seek > 3000 else good
 
         with mock.patch('DMR.Render.dmrender.probe_decode_errors',
                         side_effect=fake_probe), \
-                mock.patch('DMR.Render.dmrender.FFprobe.get_media_duration',
+                mock.patch('DMR.Render.dmrender.FFprobe.get_duration',
                            return_value=3600):
             with self.assertRaises(RuntimeError) as ctx:
                 self.render._source_health_gate(self.src)
@@ -449,12 +449,12 @@ class TestSourceHealthGate(DMRTestCase):
         bad = {'mb_errors': 60, 'concealed': 30000, 'lines': 40,
                'timed_out': False, 'error': ''}
 
-        def fake_probe(ffmpeg, path, seconds=45, timeout=180, seek=0.0):
+        def fake_probe(ffmpeg, path, seconds=45, timeout=180, seek=0.0, **kwargs):
             return bad if 100 < seek < 3000 else good
 
         with mock.patch('DMR.Render.dmrender.probe_decode_errors',
                         side_effect=fake_probe), \
-                mock.patch('DMR.Render.dmrender.FFprobe.get_media_duration',
+                mock.patch('DMR.Render.dmrender.FFprobe.get_duration',
                            return_value=3600):
             with self.assertRaises(RuntimeError) as ctx:
                 self.render._source_health_gate(self.src)

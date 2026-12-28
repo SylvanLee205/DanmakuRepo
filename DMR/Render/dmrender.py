@@ -342,9 +342,11 @@ class DmRender(BaseRender):
         if health_is_bad(head):
             return False, f'开头 {HEALTH_HEAD_SECONDS} 秒{describe_health(head)}'
 
+        # 只用来估算中段/末尾 seek 偏移，用缓存的容器时长（~0.07s），
+        # 不再在这里跑 15s 的全文件扫包 get_media_duration。
         duration = 0.0
         try:
-            duration = FFprobe.get_media_duration(video) or 0.0
+            duration = FFprobe.get_duration(video) or 0.0
         except Exception:
             duration = 0.0
 
@@ -399,17 +401,18 @@ class DmRender(BaseRender):
             self.logger.debug(f'清理临时弹幕文件 {path} 失败: {e}')
 
     def render_helper(self, video: str, danmaku: str, output: str, to_stdout: bool = False, logfile=None,
-                      vencoder: str = None, vencoder_args: list = None):
+                      vencoder: str = None, vencoder_args: list = None,
+                      hwaccel_args: list = None):
         """渲染单个视频。
 
-        ``vencoder`` / ``vencoder_args`` 为空时用实例配置；
-        软件编码降级时会显式传入替代编码器（见 ``_try_software_fallback``）。
+        ``vencoder`` / ``vencoder_args`` / ``hwaccel_args`` 为空时用实例配置；
+        软件编码降级时会显式传入替代编码器并清空 ``hwaccel_args``。
         """
         vencoder = vencoder or self.vencoder
         vencoder_args = list(vencoder_args) if vencoder_args is not None else self.vencoder_args
 
         ffmpeg_args = [self.ffmpeg, '-y']
-        ffmpeg_args += self.hwaccel_args
+        ffmpeg_args += self.hwaccel_args if hwaccel_args is None else list(hwaccel_args)
 
         if self.output_resize:
             if 'x' in str(self.output_resize):
@@ -546,6 +549,7 @@ class DmRender(BaseRender):
             #    历史 21 次触发全部是这个走向，一次都没能救回硬件。
             #    现在改成 ``strict=True``：只接受可信区间内的帧率，
             #    拿不到就**不补 -r**（老实走降级），绝不喂垃圾值给编码器。
+            skip_hw_retry = False
             if (not status and self._is_hw_encoder(self.vencoder)
                     and self._is_framerate_error(info)):
                 fps = FFprobe.get_fps(video.path, fallback=0.0, strict=True)
@@ -561,9 +565,14 @@ class DmRender(BaseRender):
                     if status:
                         self.logger.info(
                             f'补 -r {fps:g} 后硬件编码成功（{self.vencoder}）。')
+                    elif self._is_framerate_error(info):
+                        skip_hw_retry = True
+                        self.logger.warning(
+                            f'补 -r {fps:g} 后仍报帧率错误，跳过后续硬件重试，直接降级软编。')
                 else:
                     # 拿不到可信帧率：补 -r 也没意义，直接说明清楚再走降级，
                     # 省掉两轮注定失败的硬件重试（每轮 60 秒）
+                    skip_hw_retry = True
                     self.logger.warning(
                         f'编码器收到的帧率不可用，且探测不到可信帧率'
                         f'（r_frame_rate / avg_frame_rate 均异常），'
@@ -582,7 +591,8 @@ class DmRender(BaseRender):
             #      最多 hw_retry 次（默认 2 次）—— 间歇性争抢往往重试就过
             #   2. 全部硬件尝试都失败 → 才降级到软件编码（libx265），只降一次
             # 用户明确要求：尽量硬解硬编，实在不行再软编码。
-            if (not status and self._is_hw_encoder(self.vencoder)
+            if (not status and not skip_hw_retry
+                    and self._is_hw_encoder(self.vencoder)
                     and self.hw_retry > 0):
                 for attempt in range(1, self.hw_retry + 1):
                     self.logger.warning(
@@ -623,6 +633,7 @@ class DmRender(BaseRender):
                     video.path, danmaku, output,
                     vencoder=self.fallback_vencoder,
                     vencoder_args=self.fallback_vencoder_args,
+                    hwaccel_args=[],
                     **fallback_kwargs)
                 if status:
                     self.logger.info(
@@ -703,7 +714,8 @@ class DmRender(BaseRender):
                         _sz = 0
                     self.logger.error(
                         f'渲染产物无法读取时长（{output}，{_sz/1024**2:.1f} MB），'
-                        f'判定为失败。通常是 ffmpeg 被中途杀掉导致 moov 索引未写入。')
+                        f'判定为失败并删除坏产物。通常是 ffmpeg 被中途杀掉导致 moov 索引未写入。')
+                    self._remove_quietly(output)
                     return False, (
                         f'渲染产物不可读（moov 缺失 / 文件未收尾，'
                         f'{_sz/1024**2:.1f} MB）。ffmpeg 输出尾部:\n{str(info)[-800:]}')

@@ -351,16 +351,32 @@ class FFmpegDownloader():
         if _pending_log:
             self.logger.debug(f'{self.taskname} ffmpeg: {_pending_log}')
             
+        # 不调 communicate('q')：ffmpeg_monitor 线程可能仍在读 stdout，
+        # 并发读同一个 TextIOWrapper 会抛 ValueError 直接掉进 kill()。
+        # 改为只向 stdin 写 'q\n' 并 wait()，超时或失败才强杀。
         try:
-            out, _ = self.ffmpeg_proc.communicate('q',timeout=3)
-            if out:
-                self.logger.debug(f'ffmpeg out: {out[-MSG_QUEUE_MAXSIZE*128:]}.')
+            proc = self.ffmpeg_proc
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.write('q\n')
+                proc.stdin.flush()
+                proc.stdin.close()
+            proc.wait(timeout=3)
         except Exception as e:
-            self.ffmpeg_proc.kill()
+            self.logger.debug(f'{self.taskname} ffmpeg 优雅退出失败，改为 kill: {e}')
+            try:
+                self.ffmpeg_proc.kill()
+                self.ffmpeg_proc.wait(timeout=3)
+            except Exception:
+                pass
             self._close_proc_pipes()
-            self.logger.debug(e)
         
         if self.thisfile:
+            guard = getattr(self, 'guard', None)
+            if guard is not None and hasattr(guard, 'stop'):
+                try:
+                    guard.stop(timeout=1.5)
+                except Exception:
+                    pass
             time.sleep(1)
             # 体检判坏的流也照常登记：文件留在磁盘上可人工核对，状态库也有记录
             # 可追溯（渲染端 _source_health_gate 会再拦一次，不会产出成品）。

@@ -85,6 +85,13 @@ class Uploader():
                             # Also update files in config
                             # if 'config' in task and 'files' in task['config']:
                             #     task['config']['files'] = restored_files
+                        # 清理源文件已全部不存在的僵尸失败记录
+                        if restored_files and not any(
+                            os.path.exists(str(getattr(rf, 'path', '') or ''))
+                            for rf in restored_files
+                        ):
+                            self.logger.info(f'启动时移除失效失败上传记录 {uuid}（本地文件均已不存在）。')
+                            continue
                         self.failed_tasks[uuid] = task
                 self.logger.info(f'Loaded {len(self.failed_tasks)} failed upload tasks.')
                 # ⚠️ 曾经想在这里按状态库 UPLOADED 清掉"其实已传成功"的旧失败记录，
@@ -175,19 +182,31 @@ class Uploader():
 
     def retry_task(self, uuid):
         with self._lock:
-            if uuid in self.failed_tasks:
-                task = self.failed_tasks.pop(uuid)
-                self.save_failed_tasks()
-                
-                # Re-submit
-                task['status'] = 'waiting'
-                self.upload_tasks[task['uuid']] = task
-                if task.get('stream_queue'):
-                    threading.Thread(target=self._upload_subprocess, args=(task,), daemon=True).start()
-                else:
-                    self.upload_executors.submit(self._upload_subprocess, task)
-                return True
-            return False
+            if uuid not in self.failed_tasks:
+                return False
+            task = self.failed_tasks[uuid]
+            paths = {self._norm_path(getattr(f, 'path', None))
+                     for f in (task.get('files') or [])}
+            paths.discard('')
+            if paths:
+                for active in self.upload_tasks.values():
+                    active_paths = {self._norm_path(getattr(f, 'path', None))
+                                    for f in (active.get('files') or [])}
+                    active_paths.discard('')
+                    if active_paths and paths <= active_paths:
+                        self.logger.info(
+                            f'跳过重复重试上传 {uuid}：相同文件已在上传队列中。')
+                        return False
+
+            task = self.failed_tasks.pop(uuid)
+            self.save_failed_tasks()
+            task['status'] = 'waiting'
+            self.upload_tasks[task['uuid']] = task
+            if task.get('stream_queue'):
+                threading.Thread(target=self._upload_subprocess, args=(task,), daemon=True).start()
+            else:
+                self.upload_executors.submit(self._upload_subprocess, task)
+            return True
 
     def delete_failed_task(self, uuid):
         with self._lock:
@@ -381,6 +400,18 @@ class Uploader():
                     task['stream_queue'] = None
                     # task['config']['stream_queue'] = None
                 else:
+                    # 按归一化文件路径集合去重，避免同一文件重复重试堆积多条 failed 记录
+                    cur_paths = {self._norm_path(getattr(f, 'path', None))
+                                 for f in (task.get('files') or [])}
+                    cur_paths.discard('')
+                    if cur_paths:
+                        dup_ids = [
+                            uid for uid, old in self.failed_tasks.items()
+                            if {self._norm_path(getattr(f, 'path', None))
+                                for f in (old.get('files') or []) if getattr(f, 'path', None)} == cur_paths
+                        ]
+                        for uid in dup_ids:
+                            self.failed_tasks.pop(uid, None)
                     self.failed_tasks[task['uuid']] = task
                     self.save_failed_tasks()
 

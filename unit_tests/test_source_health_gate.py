@@ -59,7 +59,7 @@ class _ProbeHarness(DMRTestCase):
         tail = tail if tail is not None else CLEAN
         full = full if full is not None else CLEAN
 
-        def fake_probe(ffmpeg, path, seconds=45, timeout=180, seek=0.0):
+        def fake_probe(ffmpeg, path, seconds=45, timeout=180, seek=0.0, **kwargs):
             self.probe_calls.append(seek)
             if not seek:
                 return head
@@ -73,7 +73,7 @@ class _ProbeHarness(DMRTestCase):
 
         p1 = mock.patch.object(self.mod, 'probe_decode_errors', fake_probe)
         p2 = mock.patch.object(self.mod, 'probe_full_decode_errors', fake_full)
-        p3 = mock.patch.object(self.mod.FFprobe, 'get_media_duration',
+        p3 = mock.patch.object(self.mod.FFprobe, 'get_duration',
                                staticmethod(lambda v: duration))
         for p in (p1, p2, p3):
             p.start()
@@ -188,28 +188,43 @@ class MediaHealthFullTestCase(DMRTestCase):
         self.assertFalse(is_bad_full(_stats(mb=9999, timed_out=True)))
 
     def test_probe_full_parses_stderr(self):
+        import io
         from DMR.utils import mediahealth
 
         err = ('[h264 @ 0x1] error while decoding MB 3 0, bytestream 10\n'
                '[h264 @ 0x1] error while decoding MB 4 0, bytestream 20\n'
                '[h264 @ 0x1] error while decoding MB 5 0, bytestream 30\n'
                '[h264 @ 0x1] concealing 120 DC, 120 AC, 20 MV errors in P frame\n')
-        fake = mock.Mock(stderr=err, returncode=0)
-        with mock.patch.object(mediahealth.subprocess, 'run', return_value=fake) as run:
+        fake_proc = mock.Mock(stderr=io.StringIO(err), returncode=0)
+        fake_proc.wait.return_value = 0
+        with mock.patch.object(mediahealth.subprocess, 'Popen', return_value=fake_proc) as popen:
             st = mediahealth.probe_full_decode_errors('ffmpeg', 'a.ts')
         self.assertEqual(st['mb_errors'], 3)
         self.assertEqual(st['concealed'], 120)
         self.assertFalse(st['timed_out'])
         self.assertEqual(st['error'], '')
-        cmd = run.call_args[0][0]
+        cmd = popen.call_args[0][0]
         self.assertNotIn('-ss', cmd)                    # 复核必须顺序解码，不能带 seek
 
     def test_probe_full_timeout(self):
+        import time
         from DMR.utils import mediahealth
 
-        with mock.patch.object(mediahealth.subprocess, 'run',
-                               side_effect=mediahealth.subprocess.TimeoutExpired('ffmpeg', 300)):
-            st = mediahealth.probe_full_decode_errors('ffmpeg', 'a.ts', timeout=1)
+        class BlockingStderr:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                time.sleep(0.2)
+                raise StopIteration
+
+            def close(self):
+                pass
+
+        fake_proc = mock.Mock(stderr=BlockingStderr(), returncode=-9)
+        fake_proc.wait.return_value = -9
+        with mock.patch.object(mediahealth.subprocess, 'Popen', return_value=fake_proc):
+            st = mediahealth.probe_full_decode_errors('ffmpeg', 'a.ts', timeout=0.05)
         self.assertTrue(st['timed_out'])
         self.assertEqual(st['error'], 'timeout')
 

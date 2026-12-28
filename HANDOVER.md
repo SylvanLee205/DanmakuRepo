@@ -1,6 +1,6 @@
 # 交接文档 · DanmakuRepo（AI 接手请先读这一份）
 
-> 最后更新：**2026-12-14 00:25**（状态快照同步到 `3e5dcc1` / 838 测试 / 52 任务）
+> 最后更新：**2026-12-28**（升级至 **v6.2.0**：完成三批审计修复/性能优化/架构升级 + 实时 WebUI + `Open_WebUI.bat` 动态入口）
 >
 > 上一版：2026-12-02 03:35（坑速查补一条系统层坑：启动文件夹里的未知扩展名会被 ShellExecute）
 >
@@ -23,7 +23,7 @@
 | 本机目录 | `F:\DanmakuRepo` |
 | 公开仓库（代码） | `github.com/SylvanLee205/DanmakuRepo` —— 默认分支 **main** |
 | 私有仓库（含配置+状态库） | `github.com/SylvanLee205/DanmakuRepo-Full` —— 远端分支 **main**；本地 worktree `F:\DanmakuRepo-full` 在 **`full-backup`** 分支（`push_all.py` 生成完整副本快照后推 `full/main`） |
-| **当前发行版** | **`v6.1.0`**（2026-11-04）—— 说明见 `docs/RELEASE-v6.1.0.md` |
+| **当前发行版** | **`v6.2.0`**（2026-12-28）—— 说明见 `docs/RELEASE-v6.2.0.md` |
 | Python | 3.11，项目内 venv：`.venv\Scripts\python.exe` |
 | 主程序入口 | `main.py`（`python main.py`） |
 | 外部依赖 | ffmpeg / ffprobe、rclone、biliup、stream-gears、CD2 应用（WebDAV 网盘通道）、Server酱³ |

@@ -460,9 +460,10 @@ class LiveEvents(BaseEvents):
         才会把源文件排进去。因此它是"这一场确实传到云端了"的持久化证据，
         重启后用它区分"成品已做完"和"成品刚做好还没传"，避免重复上传 GB 级文件。
         """
+        now = time.monotonic()
         cache = getattr(self, '_confirmed_stems_cache', None)
-        if cache is not None:
-            return cache
+        if cache is not None and isinstance(cache, tuple) and now - cache[0] < 60.0:
+            return cache[1]
         stems = set()
         try:
             root = os.path.dirname(os.path.dirname(
@@ -485,7 +486,7 @@ class LiveEvents(BaseEvents):
         except Exception as e:
             # 读不出来只是少了一个优化，不能影响恢复流程
             self.logger.debug(f'读待删清单失败（不影响恢复）：{type(e).__name__}: {e}')
-        self._confirmed_stems_cache = stems
+        self._confirmed_stems_cache = (now, stems)
         return stems
 
     def _product_video_info(self, output: str, source_video=None):
@@ -948,6 +949,14 @@ class LiveEvents(BaseEvents):
                 self._sync_artifact(_gid, _vtype, self._seg_no(_gid, _vtype, _idx),
                                     path=video, state=ArtifactState.RENDERED)
                 return True
+            # 场次已不在内存 state_dict（重启或已回收）：仍必须把 RENDERED 写回状态库，
+            # 避免重启后永远停留在 failed。
+            self.logger.info(
+                f'{self.name}: 重试成功（场次 {_gid} 不在内存），直接回写状态库 RENDERED'
+                f'（{getattr(video, "path", "?")}）')
+            self._sync_artifact(_gid, _vtype, _idx + 1,
+                                path=video, state=ArtifactState.RENDERED)
+            return True
         except Exception as e:                                   # noqa: BLE001
             self.logger.debug(f'认领重试结果失败：{e}')
         return False
@@ -1593,6 +1602,7 @@ class LiveEvents(BaseEvents):
             upload_msgs = self._check_for_upload(video.group_id)
             ret_msgs += upload_msgs
 
+        self._free_state_memory()
         return ret_msgs
     
     def _check_for_clean(self, group_id=None):
@@ -1730,7 +1740,7 @@ class LiveEvents(BaseEvents):
         if self.config['common_event_args'].get('auto_clean'):
             final_status = 'cleaned'
 
-        ok_status = {final_status, 'failed', 'upload_skipped'}
+        ok_status = {final_status, 'failed', 'upload_skipped', 'skipped'}
         # ⚠️ 2026-10-19：弹幕版永不清理（用户要求），它上传成功后不会再有
         #    'cleaned' 这个状态，所以 'uploaded' 就是它的终点。
         #    原来靠"配置里 w_dmfile 是否为 False"来判断，配置一改就退化成
@@ -1758,14 +1768,16 @@ class LiveEvents(BaseEvents):
                 if not need_free: break
             if need_free:
                 self.logger.debug(f'视频组{group_id}处理完成，视频信息已被释放.')
-                self.ended_dict.pop(group_id)
-                self.state_dict.pop(group_id)
+                self.ended_dict.pop(group_id, None)
+                self.state_dict.pop(group_id, None)
+                self._sessions_ensured.discard(group_id)
 
         for group_id in list(self.ended_dict.keys()):
             if time.time() - self.ended_dict[group_id] > 72*3600:
                 self.logger.debug(f'视频组{group_id}处理超时，视频信息将被释放.')
-                self.ended_dict.pop(group_id)
-                self.state_dict.pop(group_id)
+                self.ended_dict.pop(group_id, None)
+                self.state_dict.pop(group_id, None)
+                self._sessions_ensured.discard(group_id)
 
     def onUploadEnd(self, message:PipeMessage):
         self.logger.log(PROGRESS, f'{self.name}: {message.msg}.')
@@ -1788,10 +1800,10 @@ class LiveEvents(BaseEvents):
         # 成功后，旧 request_id 已不在 wait 里，不兜底的话状态永远是 failed，
         # 清理逻辑（要求 uploaded）也不会接手，源文件白占磁盘。
         if not matched and request_id is not None:
-            adopted = self._retriable_map().pop(request_id, None)
+            adopted = self._pop_retriable(request_id)
             if adopted is not None:
-                self._save_retriable()
                 _gid, _vtype, _idx = adopted
+                _idx = int(_idx)
                 _states = self.state_dict.get(_gid) or []
                 if 0 <= _idx < len(_states) and _vtype in _states[_idx]:
                     slot = _states[_idx][_vtype]
@@ -1801,11 +1813,18 @@ class LiveEvents(BaseEvents):
                         f'{self.name}: 重试上传成功，{_vtype} 状态由 failed 修正为 uploaded。')
                     self._sync_artifact(_gid, _vtype, self._seg_no(_gid, _vtype, _idx),
                                         state=ArtifactState.UPLOADED)
+                else:
+                    self.logger.info(
+                        f'{self.name}: 重试上传成功（场次 {_gid} 不在内存），'
+                        f'直接回写状态库 UPLOADED。')
+                    self._sync_artifact(_gid, _vtype, _idx + 1,
+                                        state=ArtifactState.UPLOADED)
         
         ret_msgs = []
         if self.config['common_event_args'].get('auto_clean'):
             clean_msgs = self._check_for_clean()
             ret_msgs += clean_msgs
+        self._free_state_memory()
         
         return ret_msgs
 

@@ -14,15 +14,41 @@
 
 {% block content %}
 {% set live_count = recording_tasks | selectattr('status', 'equalto', 1) | list | length %}
+<div class="kpi-ribbon" id="kpi-ribbon">
+    <div class="kpi-card">
+        <span class="kpi-label">录制中</span>
+        <span class="kpi-value kpi-live" id="kpi-live">{{ live_count }}</span>
+        <span class="kpi-sub" id="kpi-total">共 {{ recording_tasks|length }} 个任务</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">渲染 / 上传队列</span>
+        <span class="kpi-value" id="kpi-queue">0 / 0</span>
+        <span class="kpi-sub" id="kpi-fail">失败 0 / 0</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">24h 成品 / 场次</span>
+        <span class="kpi-value" id="kpi-24h">—</span>
+        <span class="kpi-sub" id="kpi-wal">WAL —</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">磁盘剩余</span>
+        <span class="kpi-value" id="kpi-disk">—</span>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="kpi-disk-bar" style="width:0%"></div></div>
+    </div>
+</div>
+
 <div class="card">
-    <h2 class="live-head">
-        直播概况
-        <span class="count-pill" id="live-count">{{ live_count }} / {{ recording_tasks|length }} 在播</span>
-    </h2>
+    <div class="card-head live-card-head">
+        <h2 class="live-head">
+            直播概况
+            <span class="count-pill" id="live-count">{{ live_count }} / {{ recording_tasks|length }} 在播</span>
+        </h2>
+        <input type="search" id="live-search" class="live-search" placeholder="筛选主播…" autocomplete="off">
+    </div>
 
     <div id="recording-tasks" class="live-list">
         {% for task in recording_tasks %}
-        <div class="live-item {{ 'is-live' if task.status == 1 else 'is-idle' }}">
+        <div class="live-item {{ 'is-live' if task.status == 1 else 'is-idle' }}" data-name="{{ task.name|lower }}">
             <div class="live-top">
                 <span class="live-name">{{ task.name }}</span>
                 <span class="live-state live-state-{{ 'on' if task.status == 1 else 'off' }}">
@@ -49,6 +75,9 @@
     // 页面不可见时停止轮询：手机上切到后台/锁屏后，每秒一次的请求
     // 会一直跑，既耗电又白白让服务器算 JSON（这个页面是给手机看的）。
     var _timer = null;
+    var _metricsTimer = null;
+    var _tasksEtag = '';
+    var _lastRenderKey = '';
 
     function esc(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -56,7 +85,33 @@
         });
     }
 
-    function renderTasks(tasks) {
+    function safeUrl(u) {
+        var s = String(u == null ? '' : u).trim();
+        return /^https?:\/\//i.test(s) ? s : '#';
+    }
+
+    function applySearchFilter() {
+        var input = document.getElementById('live-search');
+        var q = input ? String(input.value || '').trim().toLowerCase() : '';
+        var items = document.querySelectorAll('#recording-tasks .live-item');
+        for (var i = 0; i < items.length; i++) {
+            var name = items[i].getAttribute('data-name') || '';
+            items[i].style.display = (!q || name.indexOf(q) !== -1) ? '' : 'none';
+        }
+    }
+
+    function renderTasks(data) {
+        var tasks = data.recording_tasks || [];
+        var rQueue = (data.render_tasks || []).length;
+        var uQueue = (data.upload_tasks || []).length;
+        var rFail = (data.failed_renders || []).length;
+        var uFail = (data.failed_tasks || []).length;
+
+        var qEl = document.getElementById('kpi-queue');
+        if (qEl) qEl.textContent = rQueue + ' / ' + uQueue;
+        var fEl = document.getElementById('kpi-fail');
+        if (fEl) fEl.textContent = '失败 ' + rFail + ' / ' + uFail;
+
         // 后端已排序（sort_recording_tasks），这里再排一次只是兜底：
         // /api/tasks 是共用接口，万一别处调换了顺序，概况页也不被带偏。
         var sorted = tasks.slice().sort(function (a, b) {
@@ -66,13 +121,21 @@
             return String(a.name).localeCompare(String(b.name), 'zh-CN');
         });
 
-        var box = document.getElementById('recording-tasks');
+        var on = sorted.filter(function (t) { return t.status === 1; }).length;
         var countEl = document.getElementById('live-count');
-        if (countEl) {
-            var on = sorted.filter(function (t) { return t.status === 1; }).length;
-            countEl.textContent = on + ' / ' + sorted.length + ' 在播';
-        }
+        if (countEl) countEl.textContent = on + ' / ' + sorted.length + ' 在播';
+        var kl = document.getElementById('kpi-live');
+        if (kl) kl.textContent = on;
+        var kt = document.getElementById('kpi-total');
+        if (kt) kt.textContent = '共 ' + sorted.length + ' 个任务';
 
+        var renderKey = sorted.map(function (t) {
+            return [t.name, t.status, t.duration, t.last_live_text, t.platform, t.url].join('\x01');
+        }).join('\x02');
+        if (renderKey === _lastRenderKey) return;
+        _lastRenderKey = renderKey;
+
+        var box = document.getElementById('recording-tasks');
         if (!sorted.length) {
             box.innerHTML = '<p class="empty">当前没有任何任务。</p>';
             return;
@@ -81,7 +144,7 @@
         var html = '';
         sorted.forEach(function (t) {
             var running = t.status === 1;
-            html += '<div class="live-item ' + (running ? 'is-live' : 'is-idle') + '">'
+            html += '<div class="live-item ' + (running ? 'is-live' : 'is-idle') + '" data-name="' + esc(String(t.name || '').toLowerCase()) + '">'
                  +    '<div class="live-top">'
                  +      '<span class="live-name">' + esc(t.name) + '</span>'
                  +      '<span class="live-state ' + (running ? 'live-state-on' : 'live-state-off') + '">'
@@ -93,29 +156,67 @@
                             ? '<span class="live-dur">' + esc(t.duration) + '</span>'
                             : '<span class="live-ago">' + esc(t.last_live_text || '还没有开播记录') + '</span>')
                  +      '<span class="live-plat">' + esc(t.platform) + '</span>'
-                 +      '<a class="live-link" href="' + esc(t.url) + '" target="_blank" rel="noopener">直播间↗</a>'
+                 +      '<a class="live-link" href="' + esc(safeUrl(t.url)) + '" target="_blank" rel="noopener">直播间↗</a>'
                  +    '</div>'
                  +  '</div>';
         });
         box.innerHTML = html;
+        applySearchFilter();
     }
 
     function refreshTasks() {
         if (document.hidden) return;
-        fetch('/api/tasks')
-            .then(function (r) { return r.json(); })
-            .then(function (data) { renderTasks(data.recording_tasks || []); })
+        var opts = _tasksEtag ? { headers: { 'If-None-Match': _tasksEtag } } : {};
+        fetch('/api/tasks', opts)
+            .then(function (r) {
+                if (r.status === 304) return null;
+                var et = r.headers.get('ETag');
+                if (et) _tasksEtag = et;
+                return r.json();
+            })
+            .then(function (data) { if (data) renderTasks(data); })
             .catch(function (e) { console.error('Error refreshing tasks:', e); });
     }
+
+    function refreshMetrics() {
+        if (document.hidden) return;
+        fetch('/api/metrics', { cache: 'no-store' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (m) {
+                if (!m) return;
+                var p24 = m.pipeline_24h || {};
+                var db = m.db || {};
+                var dk = m.disk || {};
+                var hEl = document.getElementById('kpi-24h');
+                if (hEl) hEl.textContent = (p24.uploaded || 0) + ' / ' + (p24.sessions || 0);
+                var wEl = document.getElementById('kpi-wal');
+                if (wEl) wEl.textContent = 'WAL ' + (db.wal_mb != null ? db.wal_mb + ' MB' : '—')
+                    + ' · 待删 ' + (db.pending_clean || 0);
+                var dEl = document.getElementById('kpi-disk');
+                if (dEl) dEl.textContent = dk.free_gb != null ? dk.free_gb + ' GB' : '—';
+                var bar = document.getElementById('kpi-disk-bar');
+                if (bar && dk.used_pct != null) {
+                    bar.style.width = Math.min(100, Math.max(0, dk.used_pct)) + '%';
+                    bar.className = 'kpi-bar-fill kpi-lvl-' + (dk.level || 'ok');
+                }
+            })
+            .catch(function () {});
+    }
+
+    var searchEl = document.getElementById('live-search');
+    if (searchEl) searchEl.addEventListener('input', applySearchFilter);
 
     function startPolling() {
         if (_timer) return;
         refreshTasks();
-        _timer = setInterval(refreshTasks, 1000);
+        refreshMetrics();
+        _timer = setInterval(refreshTasks, 2000);
+        _metricsTimer = setInterval(refreshMetrics, 15000);
     }
 
     function stopPolling() {
         if (_timer) { clearInterval(_timer); _timer = null; }
+        if (_metricsTimer) { clearInterval(_metricsTimer); _metricsTimer = null; }
     }
 
     document.addEventListener('visibilitychange', function () {

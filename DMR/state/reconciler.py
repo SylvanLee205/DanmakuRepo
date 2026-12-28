@@ -370,6 +370,7 @@ class RecoveryManager:
                 last_error="" if target in (ArtifactState.RECORDED,
                                             ArtifactState.RENDERED)
                 else "进程退出时仍在运行",
+                preserve_updated_at=True,
             )
             report.unstable.append(
                 UnstableAction(artifact.artifact_id, artifact.state, target)
@@ -531,6 +532,7 @@ class RecoveryManager:
                     artifact.artifact_id, ArtifactState.INTERRUPTED,
                     last_error="part 校验未通过（不可解析或过短）",
                     bump_attempts=True,
+                    preserve_updated_at=True,
                 )
                 report.interrupted.append(
                     InterruptedAction(artifact.artifact_id, part, "needs_attention")
@@ -565,6 +567,7 @@ class RecoveryManager:
         self.repo.set_artifact_state(
             artifact.artifact_id, ArtifactState.INTERRUPTED,
             last_error="录到一半，等待处置",
+            preserve_updated_at=True,
         )
         report.interrupted.append(
             InterruptedAction(artifact.artifact_id, part, "needs_attention")

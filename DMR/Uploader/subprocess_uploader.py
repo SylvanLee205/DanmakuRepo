@@ -35,6 +35,9 @@ def safe_remote_name(name: str) -> str:
     if not name:
         return 'unnamed'
     cleaned = _EMOJI_RE.sub('', name)
+    # 顺带剔除 _EMOJI_RE 未覆盖的非 BMP 字符（数学粗体/斜体字母、CJK 扩展 B 等），
+    # 保证 has_bad_remote_chars(safe_remote_name(x)) 恒为 False。
+    cleaned = ''.join(c for c in cleaned if ord(c) <= 0xFFFF)
     # 去掉 emoji 后可能留下多余空格/括号前的空格，收拾一下
     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
     cleaned = re.sub(r'([（(])\s+', r'\1', cleaned)
@@ -64,6 +67,8 @@ class SubprocessUploader:
     """
 
     def __init__(self, **kwargs) -> None:
+        import threading
+        self._lock = threading.Lock()
         self.procs = {}
         self.logger = logging.getLogger(__name__)
 
@@ -170,6 +175,10 @@ class SubprocessUploader:
         return prog
 
     def call_subprocess(self, file, command, timeout=None, **kwargs):
+        src_path = getattr(file, 'path', None)
+        if not src_path or not os.path.exists(src_path):
+            return False, f'本地文件不存在，跳过上传: {src_path}'
+
         cmds = [replace_keywords(str(x), file) for x in command]
 
         # 命令名 → 绝对路径
@@ -182,7 +191,16 @@ class SubprocessUploader:
         # rclone 的 `copy` 不改名，必须换成 `copyto <源> <目标目录>/<干净文件名>`。
         cmds = self._sanitize_rclone_copy(cmds, file)
 
-        self.logger.debug(f'Subprocess uploader: {cmds}')
+        effective_timeout = timeout
+        if not effective_timeout or effective_timeout <= 0:
+            try:
+                size_mb = os.path.getsize(file.path) / 1048576.0
+            except OSError:
+                size_mb = 0.0
+            # 保底 30 分钟，按 15 秒/MB 放宽，避免大文件被误杀的同时杜绝 CD2 挂死永久占队列
+            effective_timeout = max(1800, int(size_mb * 15))
+
+        self.logger.debug(f'Subprocess uploader (timeout={effective_timeout}s): {cmds}')
 
         with tempfile.TemporaryFile() as logfile:
             try:
@@ -191,14 +209,12 @@ class SubprocessUploader:
                 # 最常见：命令不在 PATH 里（例如没装 rclone / 名字写错）
                 return False, f'无法启动 {cmds[0]}: {e}'
 
-            self.procs[proc.pid] = proc
+            with self._lock:
+                self.procs[proc.pid] = proc
             status, message = False, ''
             start = time.time()
             try:
-                if timeout:
-                    proc.wait(timeout=timeout)
-                else:
-                    proc.wait()
+                proc.wait(timeout=effective_timeout)
                 elapsed = time.time() - start
                 status = proc.returncode == 0
                 if status:
@@ -209,7 +225,7 @@ class SubprocessUploader:
             except subprocess.TimeoutExpired:
                 status = False
                 proc.kill()
-                message = f'{cmds[0]} 超时（{timeout}s）被终止: {self._tail(logfile)}'
+                message = f'{cmds[0]} 超时（{effective_timeout}s）被终止: {self._tail(logfile)}'
             finally:
                 # ⚠️ 2026-12-07 修（审查 P2）：原来只 pop 登记、不管子进程死活。
                 #    wait() 若抛的是 TimeoutExpired 之外的异常（KeyboardInterrupt /
@@ -222,7 +238,8 @@ class SubprocessUploader:
                         proc.wait(timeout=5)
                     except Exception as e:                        # noqa: BLE001
                         self.logger.debug(f'回收上传子进程 {proc.pid} 失败: {e}')
-                self.procs.pop(proc.pid, None)
+                with self._lock:
+                    self.procs.pop(proc.pid, None)
             return status, message
 
     @staticmethod
@@ -257,7 +274,9 @@ class SubprocessUploader:
         return status, message.strip()
 
     def stop(self):
-        for pid, proc in list(self.procs.items()):
+        with self._lock:
+            items = list(self.procs.items())
+        for pid, proc in items:
             try:
                 proc.kill()
             except Exception as e:

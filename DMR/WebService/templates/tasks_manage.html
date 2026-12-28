@@ -80,14 +80,20 @@
                    而且 button 天然有键盘可达性和点击区域。 #}
                 {% if r.disabled %}
                 <button type="button" class="mini"
-                        onclick="post('{{ url_for('task_enable', filename=r.filename) }}', '启用 {{ r.taskname|e }}？')">启用</button>
+                        data-action="toggle"
+                        data-url="{{ url_for('task_enable', filename=r.filename) }}"
+                        data-msg="启用 {{ r.taskname }}？">启用</button>
                 {% else %}
                 <button type="button" class="mini"
-                        onclick="post('{{ url_for('task_disable', filename=r.filename) }}', '停用 {{ r.taskname|e }}？\n\n配置文件会移到 configs/temp/，不会删除，随时可恢复。')">停用</button>
+                        data-action="toggle"
+                        data-url="{{ url_for('task_disable', filename=r.filename) }}"
+                        data-msg="停用 {{ r.taskname }}？&#10;&#10;配置文件会移到 configs/temp/，不会删除，随时可恢复。">停用</button>
                 {% endif %}
                 <a href="{{ url_for('config_edit', filename=r.filename) }}">编辑</a>
                 <a href="javascript:void(0);" class="danger"
-                   onclick="removeTask('{{ r.taskname|e }}', '{{ url_for('task_remove', filename=r.filename) }}')">删除</a>
+                   data-action="remove"
+                   data-name="{{ r.taskname }}"
+                   data-url="{{ url_for('task_remove', filename=r.filename) }}">删除</a>
             </span>
         </div>
         {% else %}
@@ -135,6 +141,18 @@ function removeTask(name, url) {
     document.body.appendChild(f);
     f.submit();
 }
+
+document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-action][data-url]');
+    if (!el) return;
+    var action = el.getAttribute('data-action');
+    var url = el.getAttribute('data-url');
+    if (action === 'toggle') {
+        post(url, el.getAttribute('data-msg') || '');
+    } else if (action === 'remove') {
+        removeTask(el.getAttribute('data-name') || '', url);
+    }
+});
 
 (function () {
     var box = document.getElementById('task-filter');

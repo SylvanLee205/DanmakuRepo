@@ -3,12 +3,18 @@ import subprocess
 import json
 import logging
 import math
+import threading
 import warnings
 import re
+import copy
 
 from .toolsmgr import ToolsList
 
 logger = logging.getLogger(__name__)
+
+_PROBE_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[tuple[str, int, int], dict] = {}
+_PROBE_CACHE_MAX = 256
 
 class FFprobe():
     header = {
@@ -22,13 +28,30 @@ class FFprobe():
         return ToolsList.get('ffprobe')
     
     @classmethod
+    def clear_cache(cls) -> None:
+        """清空 ``run_ffprobe`` 元数据缓存（主要供测试使用）。"""
+        with _PROBE_CACHE_LOCK:
+            _PROBE_CACHE.clear()
+
+    @classmethod
     def run_ffprobe(cls, fpath, timeout: float = 60):
-        """跑 ffprobe 读容器/流信息。
+        """跑 ffprobe 读容器/流信息（按 ``(abspath, size, mtime_ns)`` 缓存）。
 
         ⚠️ 2026-11-16：加 timeout。这里在**渲染线程池**里被调用，遇到损坏
         文件或网络盘挂起时，无超时的 check_output 会永久占住一个渲染线程；
         线程池满之后后续所有渲染都排队，表现为"渲染不动了但进程还活着"。
         """
+        cache_key = None
+        try:
+            st = os.stat(fpath)
+            cache_key = (os.path.abspath(fpath), st.st_size, st.st_mtime_ns)
+            with _PROBE_CACHE_LOCK:
+                hit = _PROBE_CACHE.get(cache_key)
+            if hit is not None:
+                return copy.deepcopy(hit)
+        except OSError:
+            cache_key = None
+
         out = subprocess.check_output([
             cls.ffprobe(),
             '-i', fpath,
@@ -39,6 +62,11 @@ class FFprobe():
             ], timeout=timeout)
         out = out.decode('utf8')
         res = json.loads(out)
+        if cache_key is not None and isinstance(res, dict) and res:
+            with _PROBE_CACHE_LOCK:
+                if len(_PROBE_CACHE) >= _PROBE_CACHE_MAX:
+                    _PROBE_CACHE.clear()
+                _PROBE_CACHE[cache_key] = copy.deepcopy(res)
         return res
 
     #: ``probe_status`` 的三种结论
@@ -123,11 +151,9 @@ class FFprobe():
     def get_duration(cls,fpath) -> float:
         try:
             res = cls.run_ffprobe(fpath)
-            try:
-                st = float(res['format']['start_time'])
-            except (KeyError, TypeError, ValueError):
-                st = 0
-            duration = float(res['format']['duration'])-st
+            # ffprobe 的 format.duration 本身就是 end_time - start_time（媒体跨度），
+            # 不是 end_time；TS 录制流的 start_time 常非零，减去它会把时长算短甚至归零。
+            duration = float(res['format']['duration'])
             return max(duration, 0)
         except subprocess.TimeoutExpired:
             warnings.warn(f'ffprobe 读取超时（{fpath}）')

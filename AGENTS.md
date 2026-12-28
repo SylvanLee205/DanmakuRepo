@@ -65,23 +65,14 @@ python tools\doctor.py                            :: 体检（--export 出诊断
 > 首次跑 `Setup.bat` 才生成）。2026-12-11 就栽了这两条，本地全绿、克隆一跑就挂。
 > 自查方法：临时把 `configs/global.yml` 移走再跑全量。
 
-## 当前状态（2026-12-14 00:25 快照）
+## 当前状态（2026-12-28 · v6.2.0 快照）
 
-- DMR + 守护进程运行中（12-13 **22:11 重启**，`@ 526044a`；实查 `tools/check_dmr_alive.py`）
-- 任务配置 **52 个**启用 + 110 个停用（`configs/temp/`）；状态库 `logs/dmr_state.db` 1.2MB
-  （`sessions` 表只有 31 行 / 12 个任务 —— 2026-11 才落地的表，历史场次没进去，
-  所以「最后开播」必须双路合并，见下面 12-12 上午那节）
-- 代码版本 `main` HEAD = **`3e5dcc1`**；测试 **838 全绿**
-- 录制目录：`直播回放/原视频/<主播>/` + `直播回放/弹幕版/<主播>/`
-- 计划任务：`DMR_Boot` / `DMR_SessionWatch` / `DMR_Desktop` / `DMR_云端上传审计` / `DMR_配置快照`
-- `enabled_plugins` = `['cleaner', 'downloader', 'render', 'uploader', 'webservice']`
-  —— 顺序=启动顺序，cleaner 必须在前（纯消费者），downloader 在 render 前、uploader 在 render 后
-- **WebUI 已启用**：`0.0.0.0:5000`，强口令（见 `configs/global.yml`，不入库）。
-  手机首选 **`https://win-e462mto1sb0.tail506a91.ts.net`**（Tailscale serve 反代，
-  Let's Encrypt 证书自动续期，仅 tailnet 内可达）；
-  `http://<本机 Tailscale IP>:5000` 仍可用，但会顶「不安全」提示
-  且 iOS 不给钥匙串填充
-- 会话密钥持久化在 `.temp/webui_secret.key`（已 ignore）；重启不再掉登录
+- DMR + 守护进程运行中（实查 `tools/check_dmr_alive.py`；Batch 3 后空闲内存从 ~239 MB 降至 **~75–81 MB**）
+- 任务配置 **51 个**启用 + 停用归档（`configs/temp/`）；状态库 `logs/dmr_state.db` 已启用 `journal_size_limit=8MB` 与启动/关闭/每 6 小时自动 `wal_checkpoint(TRUNCATE)`
+- 发行版 **`v6.2.0`**（tag 打在 `public` 分支）；测试 **920+ 全绿**
+- 桌面快捷方式新增 **`DMR-打开WebUI.lnk`**（调用 `Open_WebUI.bat` → `tools/open_webui.py`，动态读取端口与 Tailscale HTTPS 域名，重启通知自动附带 WebUI 链接）
+- 2026-12-28 三批升级要点：① 抖音弹幕 ACK 帧与礼物连击 TTL 聚合修复 + 心跳传播异常 + 看门狗改用 `last_ws_time`；② WebUI 禁用 `/api/put_message`、拦 `global.yml`、修 XSS/CSRF/线程锁、`Render`/`Uploader` 重试去重、`ffprobe.get_duration`、`dmrender` 跳重试与软编去 `hwaccel_args`、`emergency_clean` fail-closed、`Cleaner` 目录硬保护；③ `FFprobe` 缓存、流式早期退出 `mediahealth`、`PlatformCoordinator` 共享连接池/令牌桶/快照缓存、`AssWriter` 持久缓冲句柄、WebUI KPI 指标条 + `/api/metrics` + SSE 实时控制台 + ETag 304。
+- **WebUI 已启用**：`0.0.0.0:5000`（Tailscale Serve HTTPS 反代 `https://win-xxx.tailXXXX.ts.net/`，仅 tailnet 内可达）；会话密钥持久化在 `.temp/webui_secret.key`（已 ignore）
 
 ### 2026-12-13 凌晨：手机打不开的真因 + 路由器侧 Tailscale 体检
 

@@ -85,9 +85,8 @@ class ReplayTask():
     def start(self):
         self.stoped = False
         # 重复 start 会把回调挂两遍（同一事件触发两次渲染/上传），先清空。
+        # 先填充事件表再启动接收线程，避免 engine/ready 抢跑被当作未注册事件丢弃。
         self._event_dict.clear()
-        self._piperecvprocess = threading.Thread(target=self._pipeRecvMonitor, daemon=True)
-        self._piperecvprocess.start()
 
         for event, trigger in self.event_class.event_dict.items():
             if isinstance(trigger, (list, tuple, set)):
@@ -97,6 +96,9 @@ class ReplayTask():
                 # 2026-11-16 修（L-6）：原来这里无 else，list 型会把整个
                 # list 也 add 进来（见 add_event 注释）。
                 self.add_event(event, trigger)
+
+        self._piperecvprocess = threading.Thread(target=self._pipeRecvMonitor, daemon=True)
+        self._piperecvprocess.start()
 
     def stop(self):
         self.stoped = True

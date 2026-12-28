@@ -42,6 +42,7 @@ class DanmakuRepo():
             self.maintenance = Maintenance(
                 self.config.global_config, self.logger,
                 notify=self._notify_lines,
+                state_repo=self.state_repo,
             )
         except Exception as e:
             self.logger.debug(f'维护模块初始化失败（不影响录制）: {e}')

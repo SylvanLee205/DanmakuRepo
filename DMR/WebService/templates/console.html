@@ -34,12 +34,17 @@
         <div class="rt-item"><span class="rt-k">日志最后写入</span><span class="rt-v" id="rt-logage">—</span></div>
         <div class="rt-item"><span class="rt-k">上次心跳</span><span class="rt-v" id="rt-hb">—</span></div>
     </div>
+    <div class="rt-grid-3">
+        <div class="rt-item"><span class="rt-k">磁盘剩余</span><span class="rt-v" id="rt-disk">—</span></div>
+        <div class="rt-item"><span class="rt-k">24h 产出（成品 / 场次）</span><span class="rt-v" id="rt-24h">—</span></div>
+        <div class="rt-item"><span class="rt-k">WAL / 待清理</span><span class="rt-v" id="rt-db">—</span></div>
+    </div>
     <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
 </div>
 
 <div class="card">
     <div class="card-head">
-        <h2>控制台输出</h2>
+        <h2>控制台输出 <span class="sse-badge" id="sse-badge">连接中</span></h2>
         <div class="console-tools">
             <select id="sel-level" class="mini-select" title="显示级别">
                 <option value="info" selected>控制台（INFO 及以上）</option>
@@ -141,6 +146,16 @@
         $('rt-hb').textContent = lg.last_heartbeat
             ? (lg.last_heartbeat.ts + '  ' + lg.last_heartbeat.msg)
             : '（本次启动后还没有心跳，每 30 分钟一条）';
+        var m = s.metrics || {};
+        var dk = m.disk || {};
+        var p24 = m.pipeline_24h || {};
+        var db = m.db || {};
+        $('rt-disk').textContent = dk.free_gb != null
+            ? (dk.free_gb + ' GB / ' + (dk.total_gb || '—') + ' GB')
+            : '—';
+        $('rt-24h').textContent = (p24.uploaded || 0) + ' / ' + (p24.sessions || 0);
+        $('rt-db').textContent = (db.wal_mb != null ? db.wal_mb + ' MB' : '—')
+            + ' / ' + (db.pending_clean || 0) + ' 项';
         curBoot = s.boot_time;
     }
 
@@ -272,6 +287,72 @@
         updateCatCount();
     }
 
+    var sse = null;
+    var pollTimer = null;
+
+    function setStreamBadge(mode) {
+        var el = $('sse-badge');
+        if (!el) return;
+        if (mode === 'sse') {
+            el.textContent = 'SSE 实时';
+            el.className = 'sse-badge is-sse';
+        } else if (mode === 'poll') {
+            el.textContent = '轮询兜底';
+            el.className = 'sse-badge is-poll';
+        } else {
+            el.textContent = '已暂停';
+            el.className = 'sse-badge';
+        }
+    }
+
+    function applyTailPayload(d) {
+        if (d.reset) { clearOut(); appendLines(d.lines); }
+        else { appendLines(d.lines); }
+        cursor = d.offset;
+        curFile = d.file || '';
+        if (d.error) { setConsoleHint(d.error); }
+        else {
+            var age = d.mtime ? (Date.now() / 1000 - d.mtime) : null;
+            setConsoleHint('文件 ' + d.file + ' · ' + fmtSize(d.size)
+                + ' · 最后写入 ' + fmtAge(age) + (d.more ? ' · 追赶中…' : ''));
+        }
+    }
+
+    function stopStream() {
+        if (sse) { try { sse.close(); } catch (e) {} sse = null; }
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    }
+
+    function startPollFallback() {
+        if (pollTimer) return;
+        setStreamBadge('poll');
+        pollTail();
+        pollTimer = setInterval(pollTail, 1500);
+    }
+
+    function startStream() {
+        stopStream();
+        if (document.hidden) { setStreamBadge('paused'); return; }
+        if (!window.EventSource) { startPollFallback(); return; }
+        var url = '/api/events/console?level=' + encodeURIComponent(level) + '&limit=300';
+        if (cursor !== null && curFile) {
+            url += '&file=' + encodeURIComponent(curFile) + '&offset=' + cursor;
+        }
+        try {
+            sse = new EventSource(url);
+            sse.addEventListener('tail', function (ev) {
+                setStreamBadge('sse');
+                try { applyTailPayload(JSON.parse(ev.data)); } catch (e) {}
+            });
+            sse.onerror = function () {
+                if (sse) { try { sse.close(); } catch (e) {} sse = null; }
+                if (!document.hidden) startPollFallback();
+            };
+        } catch (e) {
+            startPollFallback();
+        }
+    }
+
     function pollTail() {
         if (document.hidden || tailBusy) return;
         tailBusy = true;
@@ -283,16 +364,7 @@
             .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
             .then(function (d) {
                 tailBusy = false;
-                if (d.reset) { clearOut(); appendLines(d.lines); }
-                else { appendLines(d.lines); }
-                cursor = d.offset;
-                curFile = d.file || '';
-                if (d.error) { setConsoleHint(d.error); }
-                else {
-                    var age = d.mtime ? (Date.now() / 1000 - d.mtime) : null;
-                    setConsoleHint('文件 ' + d.file + ' · ' + fmtSize(d.size)
-                        + ' · 最后写入 ' + fmtAge(age) + (d.more ? ' · 追赶中…' : ''));
-                }
+                applyTailPayload(d);
                 if (d.more) { setTimeout(pollTail, 30); }
             })
             .catch(function () {
@@ -304,7 +376,7 @@
     $('sel-level').addEventListener('change', function () {
         level = this.value;
         resetConsole();
-        pollTail();
+        startStream();
     });
     $('chk-follow').addEventListener('change', function () {
         follow = this.checked;
@@ -352,13 +424,13 @@
     });
 
     document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) { refreshStatus(); pollTail(); }
+        if (document.hidden) { stopStream(); setStreamBadge('paused'); }
+        else { refreshStatus(); startStream(); }
     });
 
     refreshStatus();
-    pollTail();
-    setInterval(refreshStatus, 2000);
-    setInterval(pollTail, 1000);
+    startStream();
+    setInterval(function () { if (!document.hidden) refreshStatus(); }, 3000);
 })();
 </script>
 {% endblock %}

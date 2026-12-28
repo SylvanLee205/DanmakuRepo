@@ -195,7 +195,8 @@ class DouyinDecodeTestCase(DMRTestCase):
         self.assertIsNotNone(ack)
         parsed = PushFrame()
         parsed.ParseFromString(ack)
-        self.assertEqual(parsed.payloadType, 'ext-token')
+        self.assertEqual(parsed.payloadType, 'ack')
+        self.assertEqual(parsed.payload, b'ext-token')
 
 
 if __name__ == '__main__':                                    # pragma: no cover

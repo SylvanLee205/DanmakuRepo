@@ -101,6 +101,7 @@ class RecordGuard:
         #: 以前是同步跑：主循环被卡住几十秒，期间不消费 ffmpeg 输出，
         #: 15 秒窗口的超时判定就可能误伤（见 ffmpeg.py 的 _check_window_alive）。
         self._health_thread = None
+        self._health_cancel = threading.Event()
         self._health_result = ''
         self._deferred_size = None
         #: 最近一次 poll 命中的检测器：'' / 'health' / 'resolution'
@@ -120,9 +121,18 @@ class RecordGuard:
         # 换段后旧结论作废；仍在跑的体检线程会按自己捕获的路径写结果，
         # 写入前会比对路径，避免把上一段的结论记到新段上。
         self._health_result = ''
+        self._health_cancel.set()
+        self._health_cancel = threading.Event()
         self._health_thread = None
         self._deferred_size = None
         self._last_poll = 0.0
+
+    def stop(self, timeout: float = 1.0) -> None:
+        """取消后台坏流体检并短暂等待退出，避免 Windows 改名时被 ffmpeg 占住文件锁。"""
+        self._health_cancel.set()
+        th = self._health_thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=timeout)
 
     def poll(self, now: float = None) -> str:
         """检查一次。返回中断原因（字符串），无异常返回空串。
@@ -248,29 +258,32 @@ class RecordGuard:
         # ⚠️ 2026-11-29：体检要同步解码 45 秒（超时上限 180 秒），放在主循环里
         #    会把 ffmpeg 输出消费整个卡住 —— 期间的 15 秒无输出判定就成了误伤源。
         #    改成后台线程，poll() 只查结果。
+        cancel_ev = self._health_cancel
         self._health_thread = threading.Thread(
-            target=self._probe_health_bg, args=(path,),
+            target=self._probe_health_bg, args=(path, cancel_ev),
             name=f'guard-health-{self.taskname}', daemon=True)
         self._health_thread.start()
         return ''
 
-    def _probe_health_bg(self, path: str) -> None:
+    def _probe_health_bg(self, path: str, cancel_ev: threading.Event | None = None) -> None:
         try:
-            bad, detail = self._probe_health(path)
-            if bad and path == self._path:
+            bad, detail = self._probe_health(path, cancel_ev=cancel_ev)
+            if bad and path == self._path and (cancel_ev is None or not cancel_ev.is_set()):
                 self._health_result = (
                     f'{self.taskname}: 录制流解码异常（{detail}），'
                     f'疑似拿到无效流，结束本段重试。')
         except Exception as e:                                   # noqa: BLE001
             self.logger.debug(f'{self.taskname}: 后台体检异常（忽略）：{e}')
         finally:
-            self._health_thread = None
+            if self._health_thread is threading.current_thread():
+                self._health_thread = None
 
-    def _probe_health(self, path: str):
+    def _probe_health(self, path: str, cancel_ev: threading.Event | None = None):
         """解码文件头部若干秒，返回 (是否损坏, 描述)。"""
         stats = probe_decode_errors(self.ffmpeg, path,
                                     seconds=HEALTH_SAMPLE_SECONDS,
-                                    timeout=HEALTH_TIMEOUT_SECONDS)
+                                    timeout=HEALTH_TIMEOUT_SECONDS,
+                                    cancel_event=cancel_ev)
         if stats.get('timed_out'):
             # 推不动更可能是机器忙（渲染 / 别的分段在跑），不据此切段
             self.logger.warning(f'{self.taskname}: 录制流体检超时，跳过。')

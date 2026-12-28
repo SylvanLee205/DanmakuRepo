@@ -223,16 +223,35 @@ class Render():
 
     def retry_task(self, uuid):
         with self._lock:
-            if uuid in self.failed_tasks:
-                task = self.failed_tasks.pop(uuid)
+            if uuid not in self.failed_tasks:
+                return False
+            task = self.failed_tasks[uuid]
+            key = self._video_key(task)
+            video = task.get('video')
+            src_path = video.get('path') if isinstance(video, dict) \
+                else getattr(video, 'path', None)
+            if not src_path or not os.path.exists(str(src_path)):
+                self.logger.warning(
+                    f'跳过重试渲染 {uuid}：源视频不存在（{src_path}）。')
+                return False
+            if key and any(self._video_key(t) == key for t in self.render_tasks.values()):
+                self.logger.info(
+                    f'跳过重复重试渲染 {uuid}：同源视频已在渲染队列中（{basename(str(src_path))}）。')
+                return False
+            if self._output_looks_complete(task, video):
+                self.failed_tasks.pop(uuid, None)
                 self.save_failed_tasks()
-                
-                # Re-submit
-                task['status'] = 'waiting'
-                self.render_tasks[task['uuid']] = task
-                self.render_executors.submit(self._render_subprocess, task)
-                return True
-            return False
+                self.logger.info(
+                    f'跳过重试渲染 {uuid}：弹幕版产物已完整存在（{basename(str(task.get("output") or ""))}），'
+                    f'已移除旧失败记录。')
+                return False
+
+            task = self.failed_tasks.pop(uuid)
+            self.save_failed_tasks()
+            task['status'] = 'waiting'
+            self.render_tasks[task['uuid']] = task
+            self.render_executors.submit(self._render_subprocess, task)
+            return True
 
     def delete_failed_task(self, uuid):
         with self._lock:

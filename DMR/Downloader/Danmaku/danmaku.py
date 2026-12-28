@@ -185,12 +185,13 @@ class DanmakuDownloader():
                     self.logger.exception(e)
                 
             task = asyncio.create_task(dmc_task())
-            last_dm_time = datetime.now().timestamp()
+            last_ws_time = datetime.now().timestamp()
             retry = 0
 
             while not self.stoped:
                 try:
                     dm = q.get_nowait()
+                    last_ws_time = datetime.now().timestamp()
                     if not isinstance(dm, SimpleDanmaku):
                         dm = SimpleDanmaku(
                             dtype=dm.get('msg_type', 'other'),
@@ -213,8 +214,7 @@ class DanmakuDownloader():
                     dm.text = sanitize(dm.text)
                     if self.dm_available(dm):
                         retry = 0
-                        if self.dmwriter.add(dm):
-                            last_dm_time = datetime.now().timestamp()
+                        self.dmwriter.add(dm)
                     continue
                 except asyncio.QueueEmpty:
                     pass
@@ -226,16 +226,18 @@ class DanmakuDownloader():
                     except:
                         self.logger.exception(task.exception())
                     task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                     retry += 1
-                    last_dm_time = datetime.now().timestamp()
+                    last_ws_time = datetime.now().timestamp()
                     await asyncio.sleep(min(15*retry,60))
                     task = asyncio.create_task(dmc_task())
                     continue
 
-                if self.dm_auto_restart and datetime.now().timestamp()-last_dm_time>self.dm_auto_restart:
+                if self.dm_auto_restart and datetime.now().timestamp()-last_ws_time>self.dm_auto_restart:
                     self.logger.error(f'{self.url} 获取弹幕超时，正在重试...')
                     task.cancel()
-                    last_dm_time = datetime.now().timestamp()
+                    await asyncio.gather(task, return_exceptions=True)
+                    last_ws_time = datetime.now().timestamp()
                     task = asyncio.create_task(dmc_task())
                     continue
                 
@@ -255,6 +257,10 @@ class DanmakuDownloader():
 
     def stop(self):
         self.stoped = True
+        try:
+            self.dmwriter.close()
+        except Exception as e:
+            self.logger.debug(e)
         self.logger.debug('danmaku writer stoped.')
 
         # 删除过短的弹幕文件

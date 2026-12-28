@@ -57,8 +57,8 @@
                     <td data-label="输出">{{ task.output }}</td>
                     <td data-label="模式">{{ task.mode }}</td>
                     <td class="cell-actions">
-                        <button class="mini" onclick="retryRenderTask('{{ task.uuid }}')">重试</button>
-                        <button class="mini" onclick="deleteRenderTask('{{ task.uuid }}')" style="background-color: #dc3545; color:#fff;">删除</button>
+                        <button class="mini" data-action="retry-render" data-uuid="{{ task.uuid }}">重试</button>
+                        <button class="mini" data-action="delete-render" data-uuid="{{ task.uuid }}" style="background-color: #dc3545; color:#fff;">删除</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -132,8 +132,8 @@
                     </td>
                     <td data-label="上传至">{{ task.account }} ({{ task.engine }})</td>
                     <td class="cell-actions">
-                        <button class="mini" onclick="retryTask('{{ task.uuid }}')">重试</button>
-                        <button class="mini" onclick="deleteTask('{{ task.uuid }}')" style="background-color: #dc3545; color:#fff;">删除</button>
+                        <button class="mini" data-action="retry-upload" data-uuid="{{ task.uuid }}">重试</button>
+                        <button class="mini" data-action="delete-upload" data-uuid="{{ task.uuid }}" style="background-color: #dc3545; color:#fff;">删除</button>
                     </td>
                 </tr>
                 {% endfor %}
@@ -204,19 +204,34 @@
             .catch(error => console.error('Error:', error));
     }
 
+    function esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    var _tasksEtag = '';
+    var _lastTasksKey = '';
+
     function refreshTasks() {
         if (document.hidden) return;
-        // Capture open states of details elements before refreshing
-        const openDetails = new Set();
-        document.querySelectorAll('details[id^="details-"]').forEach(el => {
-            if (el.open) {
-                openDetails.add(el.id);
-            }
-        });
 
-        fetch('/api/tasks')
-            .then(response => response.json())
+        var opts = _tasksEtag ? { headers: { 'If-None-Match': _tasksEtag } } : {};
+        fetch('/api/tasks', opts)
+            .then(response => {
+                if (response.status === 304) return null;
+                const et = response.headers.get('ETag');
+                if (et) _tasksEtag = et;
+                return response.json();
+            })
             .then(data => {
+                if (!data) return;
+                const key = JSON.stringify([data.render_tasks, data.failed_renders, data.upload_tasks, data.failed_tasks]);
+                if (key === _lastTasksKey) return;
+                _lastTasksKey = key;
                 // Refresh Render Tasks
                 const renderDiv = document.getElementById('render-tasks');
                 if (data.render_tasks && data.render_tasks.length > 0) {
@@ -229,9 +244,9 @@
                             statusHtml = '渲染中...';
                         }
                         html += `<tr>
-                            <td>${task.video}</td>
-                            <td data-label="输出">${task.output}</td>
-                            <td data-label="模式">${task.mode}</td>
+                            <td>${esc(task.video)}</td>
+                            <td data-label="输出">${esc(task.output)}</td>
+                            <td data-label="模式">${esc(task.mode)}</td>
                             <td data-label="状态">${statusHtml}</td>
                         </tr>`;
                     });
@@ -247,12 +262,12 @@
                     let html = '<table><thead><tr><th>视频</th><th>输出</th><th>模式</th><th>操作</th></tr></thead><tbody>';
                     data.failed_renders.forEach(task => {
                         html += `<tr>
-                            <td>${task.video}</td>
-                            <td data-label="输出">${task.output}</td>
-                            <td data-label="模式">${task.mode}</td>
+                            <td>${esc(task.video)}</td>
+                            <td data-label="输出">${esc(task.output)}</td>
+                            <td data-label="模式">${esc(task.mode)}</td>
                             <td class="cell-actions">
-                                <button class="mini" onclick="retryRenderTask('${task.uuid}')">重试</button>
-                                <button class="mini" onclick="deleteRenderTask('${task.uuid}')" style="background-color: #dc3545; color:#fff;">删除</button>
+                                <button class="mini" data-action="retry-render" data-uuid="${esc(task.uuid)}">重试</button>
+                                <button class="mini" data-action="delete-render" data-uuid="${esc(task.uuid)}" style="background-color: #dc3545; color:#fff;">删除</button>
                             </td>
                         </tr>`;
                     });
@@ -269,7 +284,7 @@
                     data.upload_tasks.forEach(task => {
                         let filesHtml = '';
                         task.files.forEach(f => {
-                            filesHtml += `<div>${f.name}</div>`;
+                            filesHtml += `<div>${esc(f.name)}</div>`;
                         });
                         let infoHtml = '';
                         if (task.is_sync) {
@@ -281,7 +296,7 @@
                         }
                         html += `<tr>
                             <td>${filesHtml}</td>
-                            <td data-label="上传至">${task.account} (${task.engine})</td>
+                            <td data-label="上传至">${esc(task.account)} (${esc(task.engine)})</td>
                             <td data-label="进度">${infoHtml}</td>
                         </tr>`;
                     });
@@ -298,14 +313,14 @@
                     data.failed_tasks.forEach(task => {
                         let filesHtml = '';
                         task.files.forEach(f => {
-                            filesHtml += `<div>${f.name}</div>`;
+                            filesHtml += `<div>${esc(f.name)}</div>`;
                         });
                         html += `<tr>
                             <td>${filesHtml}</td>
-                            <td data-label="上传至">${task.account} (${task.engine})</td>
+                            <td data-label="上传至">${esc(task.account)} (${esc(task.engine)})</td>
                             <td class="cell-actions">
-                                <button class="mini" onclick="retryTask('${task.uuid}')">重试</button>
-                                <button class="mini" onclick="deleteTask('${task.uuid}')" style="background-color: #dc3545; color:#fff;">删除</button>
+                                <button class="mini" data-action="retry-upload" data-uuid="${esc(task.uuid)}">重试</button>
+                                <button class="mini" data-action="delete-upload" data-uuid="${esc(task.uuid)}" style="background-color: #dc3545; color:#fff;">删除</button>
                             </td>
                         </tr>`;
                     });
@@ -318,12 +333,23 @@
             .catch(error => console.error('Error refreshing tasks:', error));
     }
 
+    document.addEventListener('click', function (ev) {
+        const btn = ev.target.closest('button[data-action][data-uuid]');
+        if (!btn) return;
+        const action = btn.getAttribute('data-action');
+        const uuid = btn.getAttribute('data-uuid');
+        if (action === 'retry-render') retryRenderTask(uuid);
+        else if (action === 'delete-render') deleteRenderTask(uuid);
+        else if (action === 'retry-upload') retryTask(uuid);
+        else if (action === 'delete-upload') deleteTask(uuid);
+    });
+
     // 页面不可见时停止轮询（手机上切后台/锁屏后别再每秒发请求）
     var _timer = null;
     function startPolling() {
         if (_timer) return;
         refreshTasks();
-        _timer = setInterval(refreshTasks, 1000);
+        _timer = setInterval(refreshTasks, 2000);
     }
     function stopPolling() {
         if (_timer) { clearInterval(_timer); _timer = null; }

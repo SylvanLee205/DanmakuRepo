@@ -1,5 +1,6 @@
 from datetime import datetime
 import threading
+import time
 from DMR.utils import *
 
 __all__ = ['AssWriter']
@@ -46,6 +47,11 @@ class AssWriter():
         self.kwargs = kwargs
 
         self._lock = threading.Lock()
+        self._fp = None
+        self._filename = None
+        self._track_tails = []
+        self._write_count = 0
+        self._last_flush = 0.0
         self._super_chat_tails = []  # 初始化 _super_chat_tails 属性
         self._super_chat_state = 0
         self._latest_end_time = 0
@@ -78,12 +84,34 @@ class AssWriter():
                 length += self.fontsize
         return int(length)
 
+    def _close_fp_locked(self):
+        fp = self._fp
+        self._fp = None
+        if fp is not None:
+            try:
+                fp.flush()
+            except Exception:
+                pass
+            try:
+                fp.close()
+            except Exception:
+                pass
+
     def open(self, filename):
-        with self._lock, open(filename,'w',encoding='utf-8') as f:
+        with self._lock:
+            # 先关闭上一分段句柄，否则 Windows 上 split() 紧接着的 os.rename 会 WinError 32。
+            self._close_fp_locked()
             self._filename = filename
             self._track_tails = [None for _ in range(self._ntracks)]
+            self._super_chat_tails.clear()
+            self._super_chat_state = 0
+            self._latest_end_time = 0
+            self._write_count = 0
+            self._fp = open(filename, 'w', encoding='utf-8', buffering=8192)
             for info in self.meta_info:
-                f.write(info+'\n')
+                self._fp.write(info + '\n')
+            self._fp.flush()
+            self._last_flush = time.monotonic()
 
     def add(self, danmu, **kwargs):
         if isinstance(danmu, SuperChatDanmaku):
@@ -98,59 +126,65 @@ class AssWriter():
         danmu: 待添加弹幕
         calc_collision: 是否计算冲突，冲突的弹幕将会被自动忽略
         """
-        tid, max_dist = 0, -1e5
-        
-        # 计算给出弹幕到指定弹幕的距离
         def tail_dist(tail_dm:SimpleDanmaku, tic:float):
             if not tail_dm:
                 return 1e5
             dm_length = self._get_length(tail_dm.text)
             dist = (tic - tail_dm.time) * (dm_length + self.width) / self.dmduration - dm_length 
             return dist
-        
-        for i, tail_dm in enumerate(self._track_tails):
-            dist = tail_dist(tail_dm, danmu.time)
-            if dist > 0.2 * self.width and dist > self.margin_w:
-                tid = i
-                max_dist = dist
-                break
-            if dist > max_dist:
-                max_dist = dist
-                tid = i
-        
-        if calc_collision and max_dist < self.margin_w:
-            return False
-        
-        dm_length = self._get_length(danmu.text)
-        x0 = self.width
-        x1 = -dm_length
-        y = self.fontsize + (self.fontsize + self.margin_h) * tid
 
-        t0 = danmu.time
-        t1 = t0 + self.dmduration
+        with self._lock:
+            if not self._fp or not self._track_tails:
+                return False
 
-        t0 = '%02d:%02d:%05.2f'%sec2hms(t0)
-        t1 = '%02d:%02d:%05.2f'%sec2hms(t1)
-        
-        # set ass Dialogue
-        dm_info = f'Dialogue: 0,{t0},{t1},R2L,,0,0,0,,'
-        dm_info += '{\\move(%d,%d,%d,%d)}'%(x0, y + self.dst, x1, y + self.dst)
-        dm_info += '{\\alpha&H%s\\1c%s&}'%(self.opacity, RGB2BGR(danmu.color))
-        content = danmu.text.replace('\n',' ').replace('\r',' ')
-        if not self.ass_text_template:
-            dm_info += content
-        else:
-            dm_info += replace_keywords(self.ass_text_template, danmu)
+            tid, max_dist = 0, -1e5
+            for i, tail_dm in enumerate(self._track_tails):
+                dist = tail_dist(tail_dm, danmu.time)
+                if dist > 0.2 * self.width and dist > self.margin_w:
+                    tid = i
+                    max_dist = dist
+                    break
+                if dist > max_dist:
+                    max_dist = dist
+                    tid = i
 
-        with self._lock, open(self._filename, 'a', encoding='utf-8') as f:
-            f.write(dm_info + '\n')
-        
-        self._track_tails[tid] = danmu
-        return True
+            if calc_collision and max_dist < self.margin_w:
+                return False
+
+            dm_length = self._get_length(danmu.text)
+            x0 = self.width
+            x1 = -dm_length
+            y = self.fontsize + (self.fontsize + self.margin_h) * tid
+
+            t0 = danmu.time
+            t1 = t0 + self.dmduration
+
+            t0 = '%02d:%02d:%05.2f'%sec2hms(t0)
+            t1 = '%02d:%02d:%05.2f'%sec2hms(t1)
+
+            # set ass Dialogue
+            dm_info = f'Dialogue: 0,{t0},{t1},R2L,,0,0,0,,'
+            dm_info += '{\\move(%d,%d,%d,%d)}'%(x0, y + self.dst, x1, y + self.dst)
+            dm_info += '{\\alpha&H%s\\1c%s&}'%(self.opacity, RGB2BGR(danmu.color))
+            content = danmu.text.replace('\n',' ').replace('\r',' ')
+            if not self.ass_text_template:
+                dm_info += content
+            else:
+                dm_info += replace_keywords(self.ass_text_template, danmu)
+
+            self._fp.write(dm_info + '\n')
+            self._write_count += 1
+            now = time.monotonic()
+            if self._write_count >= 20 or now - self._last_flush >= 2.0:
+                self._fp.flush()
+                self._write_count = 0
+                self._last_flush = now
+            self._track_tails[tid] = danmu
+            return True
 
     def add_super_chat(self, super_chat: SuperChatDanmaku):
         with self._lock:
-            if not self._filename:
+            if not self._fp or not self._filename:
                 raise RuntimeError("ASS file is not open.")
 
             # 格式化超级弹幕内容
@@ -191,11 +225,15 @@ class AssWriter():
                 f'{{\\pos(6,{y + 40})\\c&HFFFFFF\\q2}}{formatted_content}\n'
             )
 
-            with open(self._filename, 'a', encoding='utf-8') as f:
-                f.write(dm_info)
+            self._fp.write(dm_info)
+            self._fp.flush()
+            self._write_count = 0
+            self._last_flush = time.monotonic()
 
             self._super_chat_tails.append(super_chat)
 
     def close(self):
-        del self._filename
-        del self._track_tails
+        with self._lock:
+            self._close_fp_locked()
+            self._filename = None
+            self._track_tails = []

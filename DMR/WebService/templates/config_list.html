@@ -29,7 +29,9 @@
                 <a href="{{ url_for('config_edit', filename=config.filename) }}">编辑</a>
                 {% if not config.filename.startswith('example-') %}
                 <a href="javascript:void(0);" class="danger"
-                   onclick="confirmDelete('{{ config.filename }}', '{{ url_for('config_delete', filename=config.filename) }}')">删除</a>
+                   data-action="delete-config"
+                   data-name="{{ config.filename }}"
+                   data-url="{{ url_for('config_delete', filename=config.filename) }}">删除</a>
                 {% endif %}
             </span>
         </div>
@@ -47,5 +49,10 @@
             form.submit();
         }
     }
+    document.addEventListener('click', function (ev) {
+        var el = ev.target.closest('[data-action="delete-config"]');
+        if (!el) return;
+        confirmDelete(el.getAttribute('data-name') || '', el.getAttribute('data-url') || '');
+    });
 </script>
 {% endblock %}

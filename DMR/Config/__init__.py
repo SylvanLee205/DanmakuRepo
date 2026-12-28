@@ -209,7 +209,7 @@ class Config():
         # Check global config
         try:
             current_hash = self._get_file_hash(self.global_config_path)
-            if current_hash != self.file_hashes.get(self.global_config_path):
+            if current_hash is not None and current_hash != self.file_hashes.get(self.global_config_path):
                 self.file_hashes[self.global_config_path] = current_hash
                 return 'global', None
         except Exception as e:
@@ -242,6 +242,10 @@ class Config():
         for f in current_files & old_files:
             try:
                 current_hash = self._get_file_hash(f)
+                if current_hash is None:
+                    # Windows 编辑器原子保存/杀软扫描导致的瞬时读取失败，跳过本轮
+                    self.logger.debug(f'跳过本轮配置变更检查（读取失败）：{f}')
+                    continue
                 # ⚠️ 两个条件都要重试：
                 #   1) 文件内容变了
                 #   2) **文件没变、但它不在 replay_config 里** —— 说明上次加载失败。

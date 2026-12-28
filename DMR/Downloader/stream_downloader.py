@@ -687,15 +687,21 @@ class StreamDownloadTask():
             if _oa is None:
                 # 查询失败 ≠ 下播：不重置退避、不累计 stop_waited、不切场次，
                 # 只是等下一轮再问。真正的下播下一轮就会确认（False）。
-                time.sleep(start_check_interval if live_end else stop_check_interval)
+                import random
+                _base_wait = start_check_interval if live_end else stop_check_interval
+                _wait = max(1.0, _base_wait * random.uniform(0.85, 1.15)) if _base_wait > 1 else _base_wait
+                time.sleep(_wait)
                 continue
             if not _oa:
+                import random
                 restart_cnt = 0
                 if live_end:
-                    time.sleep(start_check_interval)
+                    _wait = max(1.0, start_check_interval * random.uniform(0.85, 1.15)) if start_check_interval > 1 else start_check_interval
+                    time.sleep(_wait)
                     stop_waited += start_check_interval
                 else:
-                    time.sleep(stop_check_interval)
+                    _wait = max(1.0, stop_check_interval * random.uniform(0.85, 1.15)) if stop_check_interval > 1 else stop_check_interval
+                    time.sleep(_wait)
                     stop_waited += stop_check_interval
                 
                 if stop_waited > stop_wait_time and not live_end:

@@ -237,6 +237,7 @@ class StateRepository:
             # WAL：单文件、崩溃安全、读写并发友好
             if self.db_path != ":memory:":
                 conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA journal_size_limit=8388608")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
@@ -249,9 +250,28 @@ class StateRepository:
             self._conn = conn
             return self
 
+    def checkpoint(self, mode: str = 'TRUNCATE') -> tuple[int, int, int] | None:
+        """执行 SQLite WAL checkpoint，防止 -wal 文件长期膨胀。"""
+        if self.db_path == ":memory:":
+            return None
+        safe_mode = mode.upper()
+        if safe_mode not in ('PASSIVE', 'FULL', 'RESTART', 'TRUNCATE'):
+            safe_mode = 'TRUNCATE'
+        with self._lock:
+            if self._conn is None:
+                return None
+            row = self._conn.execute(f"PRAGMA wal_checkpoint({safe_mode})").fetchone()
+            return tuple(row) if row is not None else None
+
     def close(self) -> None:
         with self._lock:
             if self._conn is not None:
+                try:
+                    if self.db_path != ":memory:":
+                        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception as e:
+                    logging.getLogger(__name__).warning(
+                        f'关闭状态库前执行 WAL checkpoint 失败: {e}')
                 self._conn.close()
                 self._conn = None
 
@@ -484,8 +504,9 @@ class StateRepository:
         *,
         last_error: str | None = None,
         bump_attempts: bool = False,
+        preserve_updated_at: bool = False,
     ) -> ArtifactRecord | None:
-        """更新产物状态并刷新 ``updated_at``（对账的过期判定依赖它）。
+        """更新产物状态；默认刷新 ``updated_at``（传 ``preserve_updated_at=True`` 可保留原时间戳）。
 
         ``last_error`` 与 ``attempts`` 属于载荷，因此这里在已读出的载荷上更新，
         避免整行重写时丢掉其它载荷字段。
@@ -504,12 +525,18 @@ class StateRepository:
                 updates["last_error"] = last_error
             if bump_attempts:
                 updates["attempts"] = int(existing.get("attempts") or 0) + 1
-            self.conn.execute(
-                "UPDATE artifacts SET state=?, data=?, updated_at=?"
-                " WHERE artifact_id=?",
-                (str(state), self._merge_payload(existing, updates),
-                 _now(), artifact_id),
-            )
+            merged = self._merge_payload(existing, updates)
+            if preserve_updated_at:
+                self.conn.execute(
+                    "UPDATE artifacts SET state=?, data=? WHERE artifact_id=?",
+                    (str(state), merged, artifact_id),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE artifacts SET state=?, data=?, updated_at=?"
+                    " WHERE artifact_id=?",
+                    (str(state), merged, _now(), artifact_id),
+                )
             self.conn.commit()
             return self.get_artifact(artifact_id)
 

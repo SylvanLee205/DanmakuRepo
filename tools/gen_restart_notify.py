@@ -139,6 +139,22 @@ def bump_and_get_restarts():
     return len(times), len([t for t in times if now - t < FLAP_WINDOW])
 
 
+def _webui_url() -> str:
+    """动态探测当前 WebUI 远程地址（优先 Tailscale HTTPS），失败返回空串。"""
+    try:
+        import importlib.util
+        mod_path = os.path.join(ROOT, 'tools', 'open_webui.py')
+        spec = importlib.util.spec_from_file_location('_dmr_open_webui', mod_path)
+        if not spec or not spec.loader:
+            return ''
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        urls = mod.discover_webui_urls(ROOT)
+        return str(urls.get('https') or urls.get('ts_http') or '')
+    except Exception:
+        return ''
+
+
 def build(task_names=None, task_count=None):
     """生成 (标题, [正文行...])。
 
@@ -176,6 +192,10 @@ def build(task_names=None, task_count=None):
             L.append(f'⚠️ 磁盘剩余：{free_gb:.1f} GB（偏低，请清理）')
         else:
             L.append(f'磁盘剩余：{free_gb:.0f} GB')
+
+    ui_url = _webui_url()
+    if ui_url:
+        L.append(f'WebUI：{ui_url}')
 
     if recent >= FLAP_THRESHOLD:
         L.append('')

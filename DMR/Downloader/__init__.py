@@ -25,6 +25,7 @@ class Downloader():
         self.state_repo = state_repo
 
         self._piperecvprocess = None
+        self._lock = threading.RLock()
         self.download_tasks = {}
     
     def _pipeSend(self, event, msg, target='engine', dtype=None, data=None, **kwargs):
@@ -94,9 +95,10 @@ class Downloader():
         self.recv_queue.put(message)
         
     def stoptask(self, taskname:str):
-        if taskname in self.download_tasks:
-            self.download_tasks[taskname].stop()
-            del self.download_tasks[taskname]
+        with self._lock:
+            task = self.download_tasks.pop(taskname, None)
+        if task is not None:
+            task.stop()
             self._pipeSend(event='info', msg=f'下载任务 {taskname} 已停止。', dtype='str', data=taskname)
         else:
             raise ValueError(f'下载任务 {taskname} 不存在。')
@@ -105,8 +107,9 @@ class Downloader():
         taskname = message.data['taskname']
         dltype = message.data['dltype']
         config = message.data['config']
-        if taskname in self.download_tasks:
-            raise ValueError(f'下载任务 {taskname} 已存在。')
+        with self._lock:
+            if taskname in self.download_tasks:
+                raise ValueError(f'下载任务 {taskname} 已存在。')
         
         if dltype == 'live':
             if config.get('sync', False):
@@ -125,8 +128,12 @@ class Downloader():
         # 把状态库透传给具体的下载任务（StreamDownloadTask 用它登记场次与分段）
         if self.state_repo is not None:
             config = {**config, 'state_repo': self.state_repo}
-        self.download_tasks[taskname] = downloader_task(taskname=taskname, send_queue=self.send_queue, **config)
-        self.download_tasks[taskname].start()
+        task = downloader_task(taskname=taskname, send_queue=self.send_queue, **config)
+        with self._lock:
+            if taskname in self.download_tasks:
+                raise ValueError(f'下载任务 {taskname} 已存在。')
+            self.download_tasks[taskname] = task
+        task.start()
         self._pipeSend(event='info', msg=f'下载任务 {taskname} 已启动。', dtype='str', data=taskname)
         
     def start(self):
@@ -137,7 +144,9 @@ class Downloader():
     def stop(self):
         self.stoped = True
         self.recv_queue.put(PipeMessage(source='downloader', target='downloader', event='exit'))
-        for taskname in list(self.download_tasks.keys()):
+        with self._lock:
+            tasknames = list(self.download_tasks.keys())
+        for taskname in tasknames:
             self.stoptask(taskname)
         self.logger.info('Downloader stoped.')
         self._pipeSend(event='info', msg='下载器已停止.')

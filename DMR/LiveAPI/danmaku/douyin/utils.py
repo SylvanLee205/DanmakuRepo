@@ -1,5 +1,9 @@
 import os
 import hashlib
+import threading
+
+_WEBMSSDK_LOCK = threading.Lock()
+_WEBMSSDK_CACHE: dict[str, str] = {}
 
 
 class DouyinDanmakuUtils:
@@ -7,8 +11,15 @@ class DouyinDanmakuUtils:
     def load_webmssdk(js_file: str):
         dir_path = os.path.dirname(os.path.realpath(__file__))
         js_path = os.path.join(dir_path, js_file)
+        with _WEBMSSDK_LOCK:
+            cached = _WEBMSSDK_CACHE.get(js_path)
+            if cached is not None:
+                return cached
         with open(js_path, 'r', encoding='utf-8') as f:
-            return f.read()
+            content = f.read()
+        with _WEBMSSDK_LOCK:
+            _WEBMSSDK_CACHE[js_path] = content
+        return content
 
     @staticmethod
     def get_user_unique_id() -> str:
@@ -25,7 +36,7 @@ class DouyinDanmakuUtils:
         from DMR.LiveAPI.douyin import douyin_utils
         import jsengine
         ctx = jsengine.jsengine()
-        user_agent = douyin_utils.get_headers()['user-agent']
+        user_agent = douyin_utils.base_headers.get('user-agent', '')
         js_dom = f"""
 document = {{}}
 window = {{}}

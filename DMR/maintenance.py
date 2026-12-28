@@ -70,16 +70,20 @@ class Maintenance:
     LOG_INTERVAL = 6 * 3600
     #: 磁盘检查间隔（秒）
     DISK_INTERVAL = 300
+    #: SQLite WAL checkpoint 间隔（秒）
+    WAL_CHECKPOINT_INTERVAL = 6 * 3600
 
-    def __init__(self, config, logger, notify=None):
+    def __init__(self, config, logger, notify=None, state_repo=None):
         self.logger = logger
         self.notify = notify
+        self.state_repo = state_repo
         self.cfg = (config or {}).get('maintenance') or {}
         self.state_path = os.path.join(TEMP, 'maintenance_state.json')
         self.state = self._load_state()
 
         self._last_log = 0.0
         self._last_disk = 0.0
+        self._last_wal_ckpt = 0.0
         self._disk_level = None          # None / 'warn' / 'critical' / 'emergency'
         #: 处于 emergency 时置 True，下载器可据此跳过新任务
         self.paused_for_disk = False
@@ -139,6 +143,10 @@ class Maintenance:
         if now - self._last_disk > self.DISK_INTERVAL:
             self._last_disk = now
             self._safe(self.check_disk)
+        if (self.state_repo is not None
+                and now - self._last_wal_ckpt > self.WAL_CHECKPOINT_INTERVAL):
+            self._last_wal_ckpt = now
+            self._safe(self.checkpoint_state_db)
 
         doc = self.cfg.get('doctor') or {}
         if doc.get('enabled', True) and self._at_time('doctor_date', doc.get('at', '05:00')):
@@ -153,6 +161,15 @@ class Maintenance:
             fn()
         except Exception as e:
             self.logger.warning(f'维护任务 {getattr(fn, "__name__", fn)} 失败: {e}')
+
+    def checkpoint_state_db(self) -> None:
+        """定期对状态库执行 WAL TRUNCATE checkpoint，避免 -wal 文件持续膨胀。"""
+        ckpt = getattr(self.state_repo, 'checkpoint', None)
+        if ckpt is None:
+            return
+        res = ckpt('TRUNCATE')
+        if res is not None:
+            self.logger.debug(f'状态库 WAL checkpoint(TRUNCATE) 完成: {res}')
 
     # ────────────────────────── 1. 日志轮转 ──────────────────────────
     def clean_logs(self) -> None:
@@ -443,13 +460,21 @@ class Maintenance:
                     for v in _cands:
                         path = v.get('path')
                         if path:
-                            protected.add(os.path.normcase(
-                                os.path.basename(str(path).replace('\\', '/'))))
+                            bn = os.path.normcase(
+                                os.path.basename(str(path).replace('\\', '/')))
+                            protected.add(bn)
+                            stem = os.path.splitext(bn)[0]
+                            if stem:
+                                protected.add(stem)
+                                if _DM_MARK in stem:
+                                    protected.add(stem.replace(_DM_MARK, ''))
         except Exception:                                        # noqa: BLE001
             pass
 
         for path in list(out):
-            if os.path.basename(path) in protected:
+            bn = os.path.normcase(os.path.basename(path))
+            stem = os.path.splitext(bn)[0]
+            if bn in protected or stem in protected:
                 out.pop(path, None)
         return out
 
@@ -509,16 +534,7 @@ class Maintenance:
                 dm_path = self._has_danmaku(dirpath, dm_base)
                 if not dm_path:
                     continue
-                # 成品必须真的能播，否则"已渲染"只是文件名巧合
-                try:
-                    from .utils import FFprobe
-                    _playable = FFprobe.is_playable(dm_path)
-                except Exception:                                # noqa: BLE001
-                    _playable = True
-                if not _playable:
-                    logger.warning(f'磁盘紧急清理：跳过 {name} —— 对应成品 '
-                                   f'{os.path.basename(dm_path)} 不完整，删源会丢唯一副本')
-                    continue
+                # 先做 O(1) 的时间与状态库白名单过滤，再起 ffprobe 探测成品可播性
                 path = os.path.join(dirpath, name)
                 try:
                     st = os.stat(path)
@@ -528,6 +544,18 @@ class Maintenance:
                     continue
                 key = os.path.normcase(os.path.normpath(os.path.abspath(path)))
                 if key not in removable:
+                    continue
+                # 成品必须真的能播，否则"已渲染"只是文件名巧合；探测异常 fail-closed
+                try:
+                    from .utils import FFprobe
+                    _playable = FFprobe.is_playable(dm_path)
+                except Exception as e:                           # noqa: BLE001
+                    logger.warning(f'磁盘紧急清理：探测 {os.path.basename(dm_path)} '
+                                   f'失败（{e}），保守跳过源视频 {name}')
+                    _playable = False
+                if not _playable:
+                    logger.warning(f'磁盘紧急清理：跳过 {name} —— 对应成品 '
+                                   f'{os.path.basename(dm_path)} 不完整，删源会丢唯一副本')
                     continue
                 cands.append((st.st_mtime, path, st.st_size))
 

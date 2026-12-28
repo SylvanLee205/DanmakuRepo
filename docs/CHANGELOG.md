@@ -8,6 +8,16 @@
 
 ---
 
+## v6.2.0 —— 弹幕礼物修复、实时 WebUI 控制中心与全链路性能优化（2026-12-28）
+
+基于 v6.1.1 完成四路全量审计与三批连续升级（详见 [RELEASE-v6.2.0.md](RELEASE-v6.2.0.md)）：
+
+- **抖音弹幕与礼物全面修复**：修复 ACK 帧写错 `payloadType` 导致的 10~30 分钟超时断流；新增 `GiftComboAggregator`（TTL 4s）解决缺失 `repeatEnd` 时礼物弹幕被整条丢弃的问题；心跳遵循 `heartbeatInterval` 并传播异常；看门狗改用 `last_ws_time` 避免冷清房间误重连；radio 语音线路自动跳过（此前已落地）。
+- **WebUI 安全加固与控制室升级**：禁用 `/api/put_message`、禁止读写删 `global.yml`、修 `tasks.html` XSS 与内联 JS 拼接、加同源 CSRF 校验与共享 dict 锁、补 `Render`/`Uploader` 重试去重；新增 `/api/metrics`、`/api/events/console`（SSE 实时日志流，自动回退轮询）、`/api/tasks` ETag `304`、概况 KPI 指标条与主播实时筛选、登录 `next` 回跳修复；升级扁平暗色控制室视觉（零渐变）；新增 `Open_WebUI.bat` / `tools/open_webui.py` 与桌面快捷方式 `DMR-打开WebUI.lnk`，重启通知自动附带 WebUI 链接。
+- **性能与架构升级**：新增 `DMR/LiveAPI/coordinator.py`（51 路共享连接池、令牌桶限速、REST+WS 房间快照复用、节流刷新 `ttwid`）及 `webmssdk.js` 内存缓存，空闲内存从 ~239 MB 降至 **~75–81 MB**；`FFprobe.run_ffprobe` 按 stat 缓存、体检流式读取并提前退出（动态分辨率宏块）；`AssWriter` 改用持久缓冲句柄；轮询增加 ±15% 随机抖动。
+- **数据安全与长跑稳定性**：修复 `FFprobe.get_duration()` 误减 `start_time`；`dmrender` 帧率不可修真正跳过硬件重试、软编降级清空 `hwaccel_args`、删除 `out_dur<=0` 坏产物；`SubprocessUploader` 剔除全部非 BMP 字符、缺失文件秒失败、动态保底超时防 CD2 挂死；`emergency_clean` 改为 fail-closed 并修 `failed_uploads.json` 保护匹配；`Cleaner` 同时保护 `弹幕版/` 目录并补 `fsync`；SQLite WAL 启用 `journal_size_limit=8MB` 与关闭/定期 `TRUNCATE` checkpoint；修复优雅停止消息顺序、FFmpeg `'q'` 竞争、`ReplayTask` 启动竞态、`Config` 瞬态读取锁、`LiveEvents` 内存回收与重启后重试认领。
+- **文档与测试**：全面刷新 `README.md` / `HANDOVER.md` / `AGENTS.md`，新增三批回归测试（**920+ 全绿**）。
+
 ## 优化：「已启用」天青实色 vs 「已停用」灰虚线 + 控制台事件分类着色与筛选（2026-12-24）
 
 **反馈**：上一版把「已启用」改中性灰后和「已停用」分不清了；控制台日志输出希望按渲染、事件、状态做颜色区分。

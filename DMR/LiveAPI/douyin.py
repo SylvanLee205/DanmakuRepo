@@ -2,6 +2,8 @@ import logging
 import random
 import re
 import os
+import threading
+import time
 from typing import Optional
 import requests
 import urllib
@@ -51,17 +53,31 @@ class douyin_utils():
     cookies = {}
 
     _douyin_ttwid: Optional[str] = None
+    _ttwid_lock = threading.Lock()
+    _ttwid_ts: float = 0.0
+    _TTWID_TTL = 6 * 3600
     # DOUYIN_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/92.0.4515.159 Safari/537.36'
     CHARSET = "abcdef0123456789"
     LONG_CHATSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 
     @staticmethod
-    def get_ttwid() -> Optional[str]:
-        if not douyin_utils._douyin_ttwid:
+    def get_ttwid(force_refresh: bool = False) -> Optional[str]:
+        now = time.time()
+        if (not force_refresh
+                and douyin_utils._douyin_ttwid
+                and now - douyin_utils._ttwid_ts < douyin_utils._TTWID_TTL):
+            return douyin_utils._douyin_ttwid
+        with douyin_utils._ttwid_lock:
+            now = time.time()
+            if (not force_refresh
+                    and douyin_utils._douyin_ttwid
+                    and now - douyin_utils._ttwid_ts < douyin_utils._TTWID_TTL):
+                return douyin_utils._douyin_ttwid
             try:
                 page = requests.get("https://live.douyin.com/1-2-3-4-5-6-7-8-9-0", timeout=15, 
                                     headers=douyin_utils.base_headers)
                 douyin_utils._douyin_ttwid = page.cookies.get("ttwid")
+                douyin_utils._ttwid_ts = time.time()
             except Exception as e:
                 logger.exception(f'获取抖音ttwid失败: {e}')
                 raise e
@@ -99,8 +115,7 @@ class douyin_utils():
     
     @classmethod
     def build_request_url(cls, url:str, query:dict=None) -> str:
-        headers = cls.get_headers()
-        user_agent = headers.get('user-agent')
+        user_agent = cls.base_headers.get('user-agent', '')
         
         parsed_url = urlparse(url)
         params_to_encode = (query or parse_qs(parsed_url.query)).copy()
@@ -141,8 +156,13 @@ class douyin_utils():
 
 class douyin(BaseAPI):
     def __init__(self, rid:str) -> None:
+        from .coordinator import get_coordinator
         self.web_rid = rid
-        self.sess = requests.Session()
+        self._coord = get_coordinator('douyin')
+        self.sess = self._coord.session
+        self._uses_shared_session = True
+        self._lock = threading.RLock()
+        self._resp_cache = None  # (monotonic_ts, data)
         self.headers = douyin_utils.get_headers()
         if len(rid) == 19:
             self.real_rid = rid
@@ -154,29 +174,57 @@ class douyin(BaseAPI):
                 raise Exception(f'解析抖音房间号{rid}错误.')
     
     def __del__(self):
-        self.sess.close()
+        # 共享连接池 Session 由 PlatformCoordinator 托管，不能在单任务析构时关闭
+        if not getattr(self, '_uses_shared_session', False):
+            sess = getattr(self, 'sess', None)
+            if sess is not None:
+                try:
+                    sess.close()
+                except Exception:
+                    pass
 
     def is_available(self) -> bool:
         return len(self.real_rid) == 19
     
-    def _get_response_douyin(self):
-        url = 'https://live.douyin.com/webcast/room/web/enter/'
-        params = {
-            'web_rid': self.web_rid,
-        }
-        self.headers = douyin_utils.get_headers()
-        url = douyin_utils.build_request_url(url, query=params)
-        # 2026-10-23：5 秒 → 10 秒。实测 5 秒偏短，抖音侧一慢就 ReadTimeout，
-        # 而这个异常发生在 StreamDownloadTask 构造瞬间，会直接让该主播本次开播
-        # 录不到（Downloader.newtask 抛异常 → 消息被丢弃）。配合 newtask 的
-        # 自动重试（30/60/90 秒）使用，误重启风险可控。
-        text = self.sess.get(url, headers=self.headers, timeout=10).text
-        # ⚠️ 2026-11-29：不要再传 params=params —— build_request_url 已经把
-        #    web_rid 写进 URL 的查询串（并参与签名），再传一次会让 requests
-        #    追加重复参数（web_rid 出现两遍），签名与参数对不上时抖音会返回
-        #    风控页，表现为 Onair 拿不到 data。
-        data = json.loads(text)['data']
-        return data
+    def _get_response_douyin(self, use_cache: bool = True, cache_ttl: float = 8.0):
+        use_shared = bool(getattr(self, '_uses_shared_session', False))
+        coord = getattr(self, '_coord', None) if use_shared else None
+        with self._lock:
+            now = time.monotonic()
+            if use_cache and self._resp_cache is not None:
+                cached_ts, cached_data = self._resp_cache
+                if now - cached_ts < cache_ttl:
+                    return cached_data
+            if use_cache and coord is not None:
+                snap = coord.get_snapshot(self.web_rid, ttl=cache_ttl)
+                if snap is not None:
+                    self._resp_cache = (now, snap)
+                    return snap
+            if coord is not None:
+                coord.acquire(timeout=5.0)
+            url = 'https://live.douyin.com/webcast/room/web/enter/'
+            params = {
+                'web_rid': self.web_rid,
+            }
+            self.headers = douyin_utils.get_headers()
+            url = douyin_utils.build_request_url(url, query=params)
+            # 2026-10-23：5 秒 → 10 秒。实测 5 秒偏短，抖音侧一慢就 ReadTimeout，
+            # 而这个异常发生在 StreamDownloadTask 构造瞬间，会直接让该主播本次开播
+            # 录不到（Downloader.newtask 抛异常 → 消息被丢弃）。配合 newtask 的
+            # 自动重试（30/60/90 秒）使用，误重启风险可控。
+            text = self.sess.get(url, headers=self.headers, timeout=10).text
+            # ⚠️ 2026-11-29：不要再传 params=params —— build_request_url 已经把
+            #    web_rid 写进 URL 的查询串（并参与签名），再传一次会让 requests
+            #    追加重复参数（web_rid 出现两遍），签名与参数对不上时抖音会返回
+            #    风控页，表现为 Onair 拿不到 data。
+            data = json.loads(text)['data']
+            if isinstance(data, dict) and data.get('data'):
+                self._resp_cache = (time.monotonic(), data)
+                if coord is not None:
+                    coord.set_snapshot(self.web_rid, data)
+            elif coord is not None and isinstance(data, dict) and not data.get('data'):
+                coord.maybe_refresh_ttwid()
+            return data
 
     def onair(self) -> bool:
         resp = self._get_response_douyin()

@@ -291,16 +291,26 @@ def tail_log(path: str, *, offset=None, level: str = 'info', limit: int = 300,
     return out
 
 
+_HEARTBEAT_CACHE_LOCK = __import__('threading').Lock()
+_HEARTBEAT_CACHE = {}
+
+
 def scan_last_heartbeat(path: str, max_bytes: int = 512 * 1024):
     """从日志尾部找最近一条 ``[心跳]`` 记录，返回 ``{ts, msg}`` 或 ``None``。
 
     DMR 每 30 分钟打一条「[心跳] 程序运行中，监听 N 个主播。」—— 没有主播开播时
     日志可能长时间没新行，这条是判断「进程还在转」的兜底依据。
+    按 ``(abspath, size, mtime_ns)`` 缓存，避免每 2 秒轮询重复扫 512KB。
     """
     if not path:
         return None
     try:
         st = os.stat(path)
+        cache_key = (os.path.abspath(path), st.st_size, st.st_mtime_ns, max_bytes)
+        with _HEARTBEAT_CACHE_LOCK:
+            if cache_key in _HEARTBEAT_CACHE:
+                hit = _HEARTBEAT_CACHE[cache_key]
+                return dict(hit) if hit is not None else None
         start = max(0, st.st_size - max_bytes)
         with open(path, 'rb') as f:
             f.seek(start)
@@ -310,11 +320,17 @@ def scan_last_heartbeat(path: str, max_bytes: int = 512 * 1024):
     lines = text.split('\n')
     if start > 0:
         lines = lines[1:]
+    result = None
     for line in reversed(lines):
         e = parse_line(line)
         if e and '心跳' in e['msg']:
-            return {'ts': e['ts'], 'msg': e['msg']}
-    return None
+            result = {'ts': e['ts'], 'msg': e['msg']}
+            break
+    with _HEARTBEAT_CACHE_LOCK:
+        if len(_HEARTBEAT_CACHE) > 32:
+            _HEARTBEAT_CACHE.clear()
+        _HEARTBEAT_CACHE[cache_key] = result
+    return dict(result) if result is not None else None
 
 
 def format_uptime(seconds) -> str:

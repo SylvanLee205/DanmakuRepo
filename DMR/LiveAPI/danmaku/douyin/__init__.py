@@ -57,11 +57,56 @@ def _gift_field(data: dict, key: str, default=''):
     return default if value is None else value
 
 
+class GiftComboAggregator:
+    """聚合抖音连击礼物（``combo=True``），并在 ``repeatEnd`` 缺失时按 TTL 兜底结算。
+
+    抖音 webcast5 推送对可连击礼物经常不发 ``repeatEnd=1``，旧逻辑直接丢弃所有
+    ``'combo' in gift and 'repeatEnd' not in data`` 的消息，导致礼物弹幕几乎全军覆没。
+    这里按 ``(groupId, userId, giftId)`` 聚合连击数量；若 ``repeatEnd`` 到来则立即输出，
+    否则在超过 ``ttl`` 秒无更新后由 ``flush_expired()`` 结算输出。
+    """
+
+    def __init__(self, ttl: float = 4.0) -> None:
+        self.ttl = float(ttl)
+        self._lock = threading.Lock()
+        self._pending: dict[tuple[str, str, str], tuple[float, GiftDanmaku]] = {}
+
+    def ingest(self, key: tuple[str, str, str], dm: GiftDanmaku,
+               now: float, *, combo: bool, repeat_end: bool) -> GiftDanmaku | None:
+        if not combo or repeat_end:
+            with self._lock:
+                self._pending.pop(key, None)
+            return dm
+        with self._lock:
+            existing = self._pending.get(key)
+            if existing is not None and dm.gift_count < existing[1].gift_count:
+                dm = existing[1]
+            self._pending[key] = (now, dm)
+        return None
+
+    def flush_expired(self, now: float) -> list[GiftDanmaku]:
+        flushed: list[GiftDanmaku] = []
+        with self._lock:
+            expired_keys = [
+                k for k, (last_seen, _) in self._pending.items()
+                if now - last_seen >= self.ttl
+            ]
+            for k in expired_keys:
+                flushed.append(self._pending.pop(k)[1])
+        return flushed
+
+    def clear(self) -> None:
+        with self._lock:
+            self._pending.clear()
+
+
 class Douyin:
     heartbeat = b':\x02hb'
     heartbeatInterval = 10
+    _default_combo_aggregator = GiftComboAggregator()
 
     def __init__(self, douyin_dm_cookies:str=None) -> None:
+        self._combo_aggregator = GiftComboAggregator()
         if not douyin_dm_cookies:
             self.headers = douyin_utils.get_headers()
         else:
@@ -77,72 +122,67 @@ class Douyin:
                 self.headers = douyin_utils.get_headers()
 
     async def get_ws_info(self, url, **kwargs):
-        async with aiohttp.ClientSession() as session:
-            _, room_id = split_url(url)
-            async with session.get(
-                    douyin_utils.build_request_url(f"https://live.douyin.com/webcast/room/web/enter/?web_rid={room_id}"),
-                    headers=self.headers, timeout=5) as resp:
-                room_info = json.loads(await resp.text())['data']['data'][0]
-                USER_UNIQUE_ID = DouyinDanmakuUtils.get_user_unique_id()
-                VERSION_CODE = 180800 # https://lf-cdn-tos.bytescm.com/obj/static/webcast/douyin_live/7697.782665f8.js -> a.ry
-                WEBCAST_SDK_VERSION = "1.0.14-beta.0" # https://lf-cdn-tos.bytescm.com/obj/static/webcast/douyin_live/7697.782665f8.js -> ee.VERSION
-                # logger.info(f"user_unique_id: {USER_UNIQUE_ID}")
-                sig_params = {
-                    "live_id": "1",
-                    "aid": "6383",
-                    "version_code": VERSION_CODE,
-                    "webcast_sdk_version": WEBCAST_SDK_VERSION,
-                    "room_id": room_info['id_str'],
-                    "sub_room_id": "",
-                    "sub_channel_id": "",
-                    "did_rule": "3",
-                    "user_unique_id": USER_UNIQUE_ID,
-                    "device_platform": "web",
-                    "device_type": "",
-                    "ac": "",
-                    "identity": "audience"
-                }
-                try:
-                    signature = DouyinDanmakuUtils.get_signature(DouyinDanmakuUtils.get_x_ms_stub(sig_params))
-                except Exception as e:
-                    signature = 0
-                    logger.exception('获取抖音弹幕签名失败:')
-                    logger.exception(e)
-                # logger.info(f"signature: {signature}")
-                webcast5_params = {
-                    "room_id": room_info['id_str'],
-                    "compress": 'gzip',
-                    # "app_name": "douyin_web",
-                    "version_code": VERSION_CODE,
-                    "webcast_sdk_version": WEBCAST_SDK_VERSION,
-                    # "update_version_code": "1.0.14-beta.0",
-                    # "cookie_enabled": "true",
-                    # "screen_width": "1920",
-                    # "screen_height": "1080",
-                    # "browser_online": "true",
-                    # "tz_name": "Asia/Shanghai",
-                    # "cursor": "t-1718899404570_r-1_d-1_u-1_h-7382616636258522175",
-                    # "internal_ext": "internal_src:dim|wss_push_room_id:7382580251462732598|wss_push_did:7344670681018189347|first_req_ms:1718899404493|fetch_time:1718899404570|seq:1|wss_info:0-1718899404570-0-0|wrds_v:7382616716703957597",
-                    # "host": "https://live.douyin.com",
-                    "live_id": "1",
-                    "did_rule": "3",
-                    # "endpoint": "live_pc",
-                    # "support_wrds": "1",
-                    "user_unique_id": USER_UNIQUE_ID,
-                    # "im_path": "/webcast/im/fetch/",
-                    "identity": "audience",
-                    # "need_persist_msg_count": "15",
-                    # "insert_task_id": "",
-                    # "live_reason": "",
-                    # "heartbeatDuration": "0",
-                    "signature": signature,
-                }
-                wss_url = f"wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/?{'&'.join([f'{k}={v}' for k, v in webcast5_params.items()])}"
-                url = douyin_utils.build_request_url(wss_url)
-                return url, []
+        from DMR.LiveAPI.coordinator import get_coordinator
+        _, room_id = split_url(url)
+        coord = get_coordinator('douyin')
+        snap = coord.get_snapshot(room_id, ttl=15.0)
+        room_info = None
+        if isinstance(snap, dict) and snap.get('data'):
+            room_info = snap['data'][0]
+        if room_info is None:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                        douyin_utils.build_request_url(f"https://live.douyin.com/webcast/room/web/enter/?web_rid={room_id}"),
+                        headers=self.headers, timeout=5) as resp:
+                    payload = json.loads(await resp.text())['data']
+                    if isinstance(payload, dict) and payload.get('data'):
+                        coord.set_snapshot(room_id, payload)
+                    room_info = payload['data'][0]
+        USER_UNIQUE_ID = DouyinDanmakuUtils.get_user_unique_id()
+        VERSION_CODE = 180800 # https://lf-cdn-tos.bytescm.com/obj/static/webcast/douyin_live/7697.782665f8.js -> a.ry
+        WEBCAST_SDK_VERSION = "1.0.14-beta.0" # https://lf-cdn-tos.bytescm.com/obj/static/webcast/douyin_live/7697.782665f8.js -> ee.VERSION
+        sig_params = {
+            "live_id": "1",
+            "aid": "6383",
+            "version_code": VERSION_CODE,
+            "webcast_sdk_version": WEBCAST_SDK_VERSION,
+            "room_id": room_info['id_str'],
+            "sub_room_id": "",
+            "sub_channel_id": "",
+            "did_rule": "3",
+            "user_unique_id": USER_UNIQUE_ID,
+            "device_platform": "web",
+            "device_type": "",
+            "ac": "",
+            "identity": "audience"
+        }
+        try:
+            signature = await asyncio.to_thread(
+                DouyinDanmakuUtils.get_signature,
+                DouyinDanmakuUtils.get_x_ms_stub(sig_params),
+            )
+        except Exception as e:
+            signature = 0
+            logger.exception('获取抖音弹幕签名失败:')
+            logger.exception(e)
+        webcast5_params = {
+            "room_id": room_info['id_str'],
+            "compress": 'gzip',
+            "version_code": VERSION_CODE,
+            "webcast_sdk_version": WEBCAST_SDK_VERSION,
+            "live_id": "1",
+            "did_rule": "3",
+            "user_unique_id": USER_UNIQUE_ID,
+            "identity": "audience",
+            "signature": signature,
+        }
+        wss_url = f"wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/?{'&'.join([f'{k}={v}' for k, v in webcast5_params.items()])}"
+        url = douyin_utils.build_request_url(wss_url)
+        return url, []
 
     @classmethod
-    def decode_msg(cls, data):
+    def decode_msg(cls, data, combo_aggregator: GiftComboAggregator | None = None,
+                   now: float | None = None):
         wss_package = PushFrame()
         wss_package.ParseFromString(data)
         log_id = wss_package.logId
@@ -155,14 +195,15 @@ class Douyin:
             obj = PushFrame()
             obj.payloadType = 'ack'
             obj.logId = log_id
-            obj.payloadType = payload_package.internalExt
+            obj.payload = payload_package.internalExt.encode('utf-8')
             ack = obj.SerializeToString()
-        
+
+        agg = combo_aggregator if combo_aggregator is not None else cls._default_combo_aggregator
+        ts_now = datetime.now().timestamp() if now is None else now
         msgs = []
         for msg in payload_package.messagesList:
-            now = datetime.now().timestamp()
             try:
-                msg_dict = cls._decode_one(msg, now)
+                msg_dict = cls._decode_one(msg, ts_now, combo_aggregator=agg)
             except Exception as e:                                # noqa: BLE001
                 # 单条消息解析失败**不能**打死整条弹幕连接：decode_msg 由
                 # websocket 收包循环直接调用，异常会顺着 fetch_danmaku →
@@ -175,10 +216,16 @@ class Douyin:
             if msg_dict is not None:
                 msgs.append(msg_dict)
 
+        msgs.extend(agg.flush_expired(ts_now))
         return msgs, ack
 
+    def flush_pending(self, now: float | None = None):
+        ts_now = datetime.now().timestamp() if now is None else now
+        return self._combo_aggregator.flush_expired(ts_now)
+
     @classmethod
-    def _decode_one(cls, msg, now: float):
+    def _decode_one(cls, msg, now: float,
+                    combo_aggregator: GiftComboAggregator | None = None):
         """解析单条 payload，返回弹幕对象；不需要产出的（如 combo 未结束）返回 None。"""
         method = msg.method
         if method == 'WebcastChatMessage':
@@ -215,20 +262,21 @@ class Douyin:
             giftMessage.ParseFromString(msg.payload)
             data = json_format.MessageToDict(giftMessage, preserving_proto_field_name=True)
             gift = data.get('gift') or {}
-            if 'combo' in gift and 'repeatEnd' not in data:
-                return None
             name = _nick(data)
             # 不能硬取：部分礼物消息不带 gift / diamondCount
             # （「粉丝团灯牌」「互动礼物」这类无实物礼）。
             gift_name = _gift_field(data, 'name')
             diamondCount = str(_gift_field(data, 'diamondCount', 0) or 0)
-            repeatCount = data.get('repeatCount', 1) or 1
+            repeatCount = int(data.get('repeatCount')
+                              or data.get('comboCount')
+                              or data.get('groupCount')
+                              or 1)
             if gift_name:
                 content = (f"{name}送给主播{repeatCount}个{gift_name}"
                            f"每个价值抖币{diamondCount}")
             else:
                 content = f"{name}送出礼物"
-            return GiftDanmaku(
+            dm = GiftDanmaku(
                 timestamp=now,
                 uname=name,
                 content=content,
@@ -239,6 +287,16 @@ class Douyin:
                 dtype='gift',
                 color='ffffff'
             )
+            agg = combo_aggregator if combo_aggregator is not None else cls._default_combo_aggregator
+            is_combo = bool(gift.get('combo'))
+            repeat_end = bool(data.get('repeatEnd'))
+            user = data.get('user') or {}
+            combo_key = (
+                str(data.get('groupId') or ''),
+                str(user.get('id') or name),
+                str(data.get('giftId') or gift.get('id') or gift_name),
+            )
+            return agg.ingest(combo_key, dm, now, combo=is_combo, repeat_end=repeat_end)
         else:
             return {"timestamp": now, "name": "", "content": "",
                     "msg_type": "other", "raw_data": msg}

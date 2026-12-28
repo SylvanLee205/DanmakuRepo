@@ -87,24 +87,53 @@ class DanmakuClient:
                 await self.__ws.send_bytes(reg_data)
 
     async def heartbeats(self):
+        logger = logging.getLogger(__name__)
+        interval = getattr(self.__site_api, 'heartbeatInterval', 20)
+        flush_fn = getattr(self.__site_api, 'flush_pending', None)
+        elapsed = 0.0
+        step = min(1.0, float(interval)) if flush_fn else float(interval)
         while self.__stop != True:
-            # print('heartbeat')
-            await asyncio.sleep(20)
+            await asyncio.sleep(step)
+            if self.__stop:
+                break
+            if flush_fn:
+                try:
+                    for pending_dm in flush_fn() or ():
+                        await self._dm_queue.put(pending_dm)
+                except Exception as e:
+                    logger.warning('弹幕礼物连击刷新失败: %r', e)
+            elapsed += step
+            if elapsed < interval:
+                continue
+            elapsed = 0.0
             try:
                 if type(self.__site_api.heartbeat) == str:
                     await self.__ws.send_str(self.__site_api.heartbeat)
                 else:
                     await self.__ws.send_bytes(self.__site_api.heartbeat)
-            except:
-                pass
+            except Exception as e:
+                if not self.__stop:
+                    logger.warning('弹幕心跳发送失败，即将重连: %r', e)
+                    raise
 
     async def fetch_danmaku(self):
         while self.__stop != True:
             msg = await self.__ws.receive()
-            if msg.type in [aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR]:
+            if msg.type in (
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.CLOSING,
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.ERROR,
+            ):
                 raise RuntimeError('Websocket Closed')
-            
-            result = self.__site_api.decode_msg(msg.data)
+            if msg.type in (aiohttp.WSMsgType.PING, aiohttp.WSMsgType.PONG):
+                continue
+
+            agg = getattr(self.__site_api, '_combo_aggregator', None)
+            if agg is not None:
+                result = self.__site_api.decode_msg(msg.data, combo_aggregator=agg)
+            else:
+                result = self.__site_api.decode_msg(msg.data)
             if isinstance(result, tuple):
                 ms, ack = result
                 if ack is not None:

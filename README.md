@@ -7,11 +7,13 @@
 > 30 秒了解项目在干什么、现在什么状态、哪些事不能做、出事查哪。
 > 完整历史与全部踩坑在 [`docs/maintainer-log.md`](docs/maintainer-log.md)。
 
-- 实盘规模：**45 个主播**同时监控（抖音为主），已连续运行数月
+- 实盘规模：**51 个主播**同时监控（抖音为主），7×24 长期稳定运行
 - 一场直播全程无人工：开播自动录、下播自动渲染、自动上传、24 小时后自动删源
 - 崩溃能自愈：开机自启、跨会话迁移、优雅停止、启动对账、孤儿分段接管
-- 录制期有病历：坏流、中途换清晰度档会自己切断重录，不让你拿到花屏/接缝成品
-- 有 **749 个模块级测试**兜底
+- 录制期与渲染期双体检：坏流、中途换清晰度档自动切断重录；seek 假阳性整片顺序解码复核；radio 语音线路自动跳过
+- 现代暗色 **WebUI 控制中心**：概况 KPI 指标条、SSE 实时控制台、事件分类筛选、手机端自适应卡片、Tailscale HTTPS、`Open_WebUI.bat` 动态入口
+- 共享平台协调器与缓存优化：51 路共享 HTTP 连接池 + 令牌桶限速 + 房间快照复用（空闲内存降至 **~80 MB**）、`FFprobe` 元数据缓存、流式早期退出体检
+- 有 **920+ 个单元测试**兜底
 
 > **第一次用？就三步：**
 > 1. 双击 **`Setup.bat`** —— 装环境（Python 虚拟环境、依赖、ffmpeg、rclone）
@@ -58,7 +60,7 @@
 | `main.py` + `DMR/` | **全部运行时代码**（代码自带逻辑，看这里就够） | 🔴 |
 | `configs/` | 45 个任务配置 + `global.yml`（**不入 git**） | 🔴 运行时读 |
 | `tools/`（58 个） | 运维工具，按用途分组，索引在 `tools/README.md` | 🟡 遇到具体事时用 |
-| `unit_tests/` | 749 个单元测试，改代码后必跑 | 🟡 |
+| `unit_tests/` | 920+ 个单元测试，改代码后必跑 | 🟡 |
 | `docs/maintainer-log.md` | **完整历史 + 全部踩坑**（按时间，最新在末尾） | 🟡 改代码前翻 |
 | `docs/project_state.md` | 当前设计与取舍 | 🟡 |
 | `docs/archive/`（11 份） | **实测记录 / 事故复盘 / 规范**，有索引 `archive/README.md` | 🟢 需要考古时看 |
@@ -133,11 +135,12 @@ Setup.bat                首次安装 / 环境修复（幂等，随时可重跑�
 Start_DMR.bat            启动（守护循环，崩溃自动重拉）
 Restart_DMR.bat          一键重启（优雅停止 + 重新拉起 + 验证）
 Stop_DMR.bat             优雅停止（ffmpeg 写完当前段并改名）
+Open_WebUI.bat           动态探测端口与 Tailscale 域名并打开 WebUI（桌面有「DMR-打开WebUI」）
 Start_IdleRestart.bat    等录制全停后自动重启（改完代码又不想截断录制时用）
 Doctor.bat               一键体检
 _env.bat                 所有 bat 共用：解析 Python 解释器 + 补全 PATH
-tools/                   58 个运维工具，默认预览、加 --apply 才动手
-unit_tests/              749 个模块级测试
+tools/                   60 个运维工具，默认预览、加 --apply 才动手
+unit_tests/              920+ 个单元测试
 configs/                 DMR-*.yml 任务配置；temp/ 是停用归档区
 logs/                    DMR-*.log 日志 + dmr_state.db 状态库
 直播回放/原视频/<主播>/  源视频 + .ass（上传后按 24h 延迟队列删）
@@ -145,23 +148,26 @@ logs/                    DMR-*.log 日志 + dmr_state.db 状态库
 
 DMR/
   ├── paths.py           **所有路径的唯一来源**（根目录 / tools / logs / 快照…）
-  ├── maintenance.py     周期性维护：日志轮转 / 磁盘水位 / 每日体检 / 索引页
+  ├── maintenance.py     周期性维护：日志轮转 / 磁盘水位 / SQLite WAL checkpoint / 每日体检 / 索引页
   ├── crashdump.py       崩溃现场快照（主线程、子线程、C 层崩溃）
-  ├── notify.py          开播通知（Server酱³）
+  ├── notify.py          开播通知（Server酱³，重启通知附带 WebUI 地址）
   ├── __init__.py        DanmakuRepo 主类：装配组件、启动对账（reconciler）
-  ├── engine.py          插件式引擎：downloader / render / uploader / cleaner 各自线程
-  ├── Config/            配置合并（default.yml ← global.yml ← 任务 yml）
-  ├── Downloader/        录制；resguard.py 录制期守护（坏流 / 换清晰度档切段）
-  │   └── Danmaku/       写 .ass，glyphs.py 做字形清洗
-  ├── LiveAPI/           各平台取流地址与弹幕连接
-  ├── Render/            dmrender.py：ffmpeg 烧字幕，硬件编码失败降级软件
-  ├── Uploader/          rclone 上传
-  ├── Cleaner/           延迟清理 + 待删清单（logs/pending_clean.json）
-  ├── state/             SQLite 状态库 + 启动对账
+  ├── engine.py          插件式引擎：cleaner / downloader / render / uploader / webservice
+  ├── Config/            配置合并（default.yml ← global.yml ← 任务 yml），瞬态锁容错
+  ├── Downloader/        录制；resguard.py 录制期守护（坏流 / 换清晰度档切段，可取消）
+  │   └── Danmaku/       持久缓冲 AssWriter + glyphs.py 字形清洗 + 礼物连击聚合
+  ├── LiveAPI/           各平台取流与弹幕连接；coordinator.py 共享连接池/令牌桶/快照缓存
+  ├── Render/            dmrender.py：QSV 硬编优先、帧率跳重试、软编清 hwaccel_args
+  ├── Uploader/          rclone 上传（非 BMP 字符清洗、动态防挂死超时、失败去重）
+  ├── Cleaner/           延迟清理 + 待删清单（fsync）+ 弹幕版文件名/目录双硬保护
+  ├── WebService/        暗色无渐变控制中心（KPI 指标条 / SSE 实时控制台 / metrics.py / console_tail.py）
+  ├── state/             SQLite WAL 状态库（自动截断）+ 启动对账
   ├── utils/toolsmgr.py  外部工具定位（ffmpeg / rclone / biliup，不锁版本）
+  ├── utils/ffprobe.py   ffprobe 元数据缓存（按 abspath + size + mtime_ns）
   ├── utils/tssps.py     增量解析 TS 里的 H.264 SPS（识别换清晰度档）
-  ├── utils/mediahealth.py 解码错误统计与判据（录制端 / 渲染端共用）
-  └── Task/liveevents.py 事件中枢：开播/下播/渲染/上传/清理判定（改动最多）
+  ├── utils/mediahealth.py 流式早期退出解码体检（动态分辨率宏块阈值）
+  ├── utils/werkzeuglog.py 第三方库日志接入与 4xx 聚合
+  └── Task/liveevents.py 事件中枢：开播/下播/渲染/上传/清理判定与内存回收
 ```
 
 **三个最重要的路径**：
@@ -288,12 +294,24 @@ Restart_DMR.bat
 
 然后在浏览器打开 `http://<本机IP>:5000`，用上面配的用户名/口令登录。
 
-**开启后多出两页**（导航栏「管理」「加主播」）：
+**开启后包含 6 个页面**（现代暗色扁平控制中心，手机端自适应卡片 + ETag 304 + SSE 实时流）：
 
 | 页面 | 干什么 |
 |---|---|
-| **加主播** | 把抖音「分享 → 复制链接」整段粘进来 → 先预览 → 确认后写入。支持分享文案、短链、直播间链接、纯房间号，一次可加多个。**无需重启**，约 10 秒自动加载 |
-| **管理** | 列出启用/停用任务。可**停用**（移到 `configs/temp/`，不删除，随时恢复）、**启用**、**编辑**、**删除**（需二次确认） |
+| **概况** `/` | 顶部 4 项 KPI 指标条（录制中 / 队列 / 24h 成品 / 磁盘剩余）+ 主播实时筛选；在播排最前，其余按最后开播时间倒序 |
+| **控制台** `/console` | SSE 实时日志流（支持 10 类事件着色与筛选、DEBUG 切换、清屏）、运行状态/磁盘/WAL/心跳、一键优雅重启 |
+| **任务** `/tasks` | 渲染/上传队列与失败重试（自动去重），全字段 HTML 转义防 XSS |
+| **管理** `/tasks/manage` | 列出启用/停用任务，支持停用（移至 `configs/temp/`）、启用、编辑、删除（二次确认） |
+| **加主播** `/add` | 粘贴抖音分享文案/短链/直播间链接/纯房间号 → 预览 → 确认写入，约 10 秒热加载生效 |
+| **配置** `/config` | 编辑/删除任务 YAML 配置（禁止通过 WebUI 读写删 `global.yml`） |
+
+**忘记地址怎么办**：双击根目录 **`Open_WebUI.bat`**（或桌面快捷方式 **`DMR-打开WebUI`**），
+会自动读取 `configs/global.yml` 端口并探测当前 Tailscale HTTPS 域名，打开浏览器；
+每次重启通知也会自动附带当前 WebUI HTTPS 链接。
+
+**安全加固**：默认禁用 `/api/put_message`、禁止读写删 `global.yml`、同源 `Origin`/`Referer` CSRF 校验、
+全站转义防 XSS、登录态支持 `remember_days`（默认 3650 天）并持久化会话密钥至 `.temp/webui_secret.key`。
+最新发行说明见 [`docs/RELEASE-v6.2.0.md`](docs/RELEASE-v6.2.0.md)。
 
 停用机制复用了项目原有的手工约定：`Config.check_update()` 只对 `configs/`
 做**非递归** glob，所以 `configs/temp/` 里的任务天然不会被加载。

@@ -5,6 +5,7 @@ import sys
 import subprocess
 import logging
 import tempfile
+from collections import deque
 
 from .baserender import BaseRender
 from os.path import exists
@@ -90,27 +91,29 @@ class RawFFmpegRender(BaseRender):
                     f'强制终止: {self.render_proc.args[:3]}')
                 try:
                     self.render_proc.kill()
+                    self.render_proc.wait(timeout=5)
                 except Exception:
                     pass
                 returncode = -1
 
-            log = ''
+            # 流式读取尾部，避免坏源刷数千万字节 stderr 造成 O(n²) 字符串拼接与内存暴涨
+            tail_lines: deque[str] = deque(maxlen=60)
+            last_video_info = ''
             logfile.seek(0)
-            for line in logfile.readlines():
-                log += line.decode('utf-8', errors='ignore').strip() + '\n'
+            for raw in logfile:
+                text = raw.decode('utf-8', errors='ignore').strip()
+                if text:
+                    tail_lines.append(text)
+                    if 'video:' in text:
+                        last_video_info = text
 
             if returncode == 0:
-                # 成功时把 Stream mapping 里的视频行作为 detail 返回（日志用）
-                info = ''
-                for line in log.split('\n'):
-                    if 'video:' in line:
-                        info = line.strip()
-                return True, info
+                return True, last_video_info
 
             # 失败：日志尾部比整段日志更有用（真正的报错在最后）
             if self.debug:
                 return False, f'ffmpeg 退出码 {returncode}（debug 模式，完整输出见终端）'
-            tail = '\n'.join(log.strip().split('\n')[-30:])
+            tail = '\n'.join(list(tail_lines)[-30:])
             return False, f'ffmpeg 退出码 {returncode}\n{tail}'
             
     def render_one(self, video=None, danmaku=None, output=None, **kwargs):
@@ -132,10 +135,19 @@ class RawFFmpegRender(BaseRender):
         )
 
     def stop(self):
+        proc = getattr(self, 'render_proc', None)
+        if proc is None or proc.poll() is not None:
+            return
         try:
-            out, _ = self.render_proc.communicate(b'q', timeout=5)
-            self.logger.debug(out)
-        except subprocess.TimeoutExpired:
-            self.render_proc.kill()
+            if not self.debug and proc.stdin and not proc.stdin.closed:
+                proc.stdin.write(b'q\n')
+                proc.stdin.flush()
+                proc.stdin.close()
+            proc.wait(timeout=5)
         except Exception as e:
-            self.logger.debug(e)
+            self.logger.debug(f'渲染进程优雅退出失败，改为 kill: {e}')
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
