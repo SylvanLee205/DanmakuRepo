@@ -3,16 +3,17 @@
 
 原则：
   - 不使用 ``yaml.safe_dump`` 整份覆写 ``global.yml``，避免抹掉所有中文说明注释；
-  - 用缩进路径栈做行级替换（``patch_yaml_lines``），修改前后均经过 ``yaml.safe_load`` 校验；
+  - 用缩进路径栈做行级替换（``patch_yaml_lines``），支持标量、单行列表与多行 ``[...]`` 流式列表；
+  - 修改前后均经过 ``yaml.safe_load`` 校验；
   - 写 ``global.yml`` 前自动备份到 ``.temp/global.yml.bak-<timestamp>``，再原子替换；
   - 敏感信息（Bark URL / 抖音弹幕 Cookie）绝不在界面或日志里明文回显。
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
+import shlex
 import time
 from typing import Any
 
@@ -23,6 +24,7 @@ from DMR.paths import TEMP
 logger = logging.getLogger(__name__)
 
 _KEY_RE = re.compile(r'^([ \t]*)([A-Za-z0-9_.-]+):(.*)$')
+_HEX6_RE = re.compile(r'^[0-9a-fA-F]{6}$')
 _COOKIE_PLACEHOLDER = """# 抖音弹幕专用小号 Cookie（此文件位于 .login_info/，已被 .gitignore 忽略，绝不会进入 git）
 #
 # 使用方法：
@@ -59,7 +61,55 @@ def _split_inline_comment(rest: str) -> tuple[str, str]:
     return rest.rstrip(), ''
 
 
-def _format_yaml_value(val: Any) -> str:
+def _bracket_delta(text: str) -> int:
+    """按引号状态统计一行内方括号 ``[`` 与 ``]`` 的净深度变化（忽略注释与引号内字符）。"""
+    val_part, _ = _split_inline_comment(text)
+    in_quote = None
+    depth = 0
+    for i, ch in enumerate(val_part):
+        if ch in ("'", '"'):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                # 处理单引号转义 ''
+                if ch == "'" and i + 1 < len(val_part) and val_part[i + 1] == "'":
+                    continue
+                in_quote = None
+        elif in_quote is None:
+            if ch == '[':
+                depth += 1
+            elif ch == ']':
+                depth -= 1
+    return depth
+
+
+def _quote_yaml_str(s: str) -> str:
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _format_yaml_flow_list(items: list[Any], indent_str: str) -> str:
+    """将参数列表格式化为易读的 YAML 流式列表（按 ``-flag value`` 成对换行）。"""
+    if not items:
+        return '[]'
+    str_items = [str(x) for x in items]
+    if len(str_items) <= 2 and sum(len(x) for x in str_items) <= 28:
+        return '[' + ', '.join(_quote_yaml_str(x) for x in str_items) + ']'
+    inner = indent_str + '  '
+    lines: list[str] = []
+    idx = 0
+    while idx < len(str_items):
+        cur = str_items[idx]
+        if cur.startswith('-') and idx + 1 < len(str_items) and not str_items[idx + 1].startswith('-'):
+            lines.append(f'{inner}{_quote_yaml_str(cur)}, {_quote_yaml_str(str_items[idx + 1])},')
+            idx += 2
+        else:
+            lines.append(f'{inner}{_quote_yaml_str(cur)},')
+            idx += 1
+    return '[\n' + '\n'.join(lines) + f'\n{indent_str}]'
+
+
+def _format_yaml_value(val: Any, *, indent_str: str = '', multiline_list: bool = False,
+                       force_quote: bool = False) -> str:
     if val is None:
         return '~'
     if isinstance(val, bool):
@@ -69,28 +119,40 @@ def _format_yaml_value(val: Any) -> str:
     if isinstance(val, float):
         return f'{val:g}'
     if isinstance(val, list):
-        items = []
-        for item in val:
-            s = str(item).replace("'", "''")
-            items.append(f"'{s}'")
-        return '[' + ', '.join(items) + ']'
+        if multiline_list:
+            return _format_yaml_flow_list(val, indent_str)
+        return '[' + ', '.join(_quote_yaml_str(item) for item in val) + ']'
     s = str(val)
     if s == '':
         return "''"
-    if re.fullmatch(r'[A-Za-z0-9_.:/-]+', s) and s.lower() not in ('true', 'false', 'null', 'none', 'yes', 'no', 'on', 'off'):
+    if force_quote:
+        return _quote_yaml_str(s)
+    if re.fullmatch(r'[A-Za-z0-9_.:/-]+', s) and s.lower() not in (
+        'true', 'false', 'null', 'none', 'yes', 'no', 'on', 'off'
+    ) and not s.isdigit():
         return s
-    return "'" + s.replace("'", "''") + "'"
+    return _quote_yaml_str(s)
+
+
+_MULTILINE_LIST_KEYS = frozenset({
+    'render_args.dmrender.vencoder_args',
+    'render_args.dmrender.aencoder_args',
+    'render_args.dmrender.fallback_vencoder_args',
+})
+_FORCE_QUOTE_KEYS = frozenset({
+    'download_args.live.outlinecolor',
+    'download_args.live.font',
+})
 
 
 def patch_yaml_lines(text: str, updates: dict[str, Any]) -> str:
-    """按点分隔路径就地更新 YAML 标量/行内列表，保留注释与排版。
+    """按点分隔路径就地更新 YAML 标量、单行列表及多行 ``[...]`` 流式列表，保留注释与排版。
 
     更新完成后用 ``yaml.safe_load`` 校验，确保产物一定是合法 YAML。
     """
     normalized = text.replace('\r\n', '\n')
     lines = normalized.split('\n')
     pending = dict(updates)
-    updated_keys: set[str] = set()
 
     stack: list[tuple[int, str]] = []
     out: list[str] = []
@@ -118,13 +180,28 @@ def patch_yaml_lines(text: str, updates: dict[str, Any]) -> str:
 
         if path in pending:
             val_part, comment_part = _split_inline_comment(rest)
-            new_val = _format_yaml_value(pending.pop(path))
-            updated_keys.add(path)
+            raw_new = pending.pop(path)
+            new_val = _format_yaml_value(
+                raw_new,
+                indent_str=indent_str,
+                multiline_list=(path in _MULTILINE_LIST_KEYS),
+                force_quote=(path in _FORCE_QUOTE_KEYS),
+            )
             suffix = f'  {comment_part}' if comment_part else ''
             out.append(f'{indent_str}{key}: {new_val}{suffix}')
 
-            # 若原本是块级列表（值为空且下一行缩进更深且以 `- ` 开头），跳过旧列表行
-            if val_part.strip() == '' and isinstance(updates[path], list):
+            # 若原值是未闭合的多行流式列表 `key: [\n ... \n]`，跳到对应闭合 `]` 行
+            depth = _bracket_delta(rest)
+            if val_part.lstrip().startswith('[') and depth > 0:
+                j = i + 1
+                while j < len(lines) and depth > 0:
+                    depth += _bracket_delta(lines[j])
+                    j += 1
+                i = j
+                continue
+
+            # 若原值是块级列表（值为空且下一行缩进更深且以 `- ` 开头），跳过旧列表行
+            if val_part.strip() == '' and isinstance(raw_new, list):
                 j = i + 1
                 while j < len(lines):
                     nxt = lines[j]
@@ -144,26 +221,36 @@ def patch_yaml_lines(text: str, updates: dict[str, Any]) -> str:
                 continue
         else:
             out.append(line)
+            # 若普通未修改键恰好是多行流式列表，直接透传内部行，防止误解析内部缩进
+            val_part, _ = _split_inline_comment(rest)
+            depth = _bracket_delta(rest)
+            if val_part.lstrip().startswith('[') and depth > 0:
+                j = i + 1
+                while j < len(lines) and depth > 0:
+                    out.append(lines[j])
+                    depth += _bracket_delta(lines[j])
+                    j += 1
+                i = j
+                continue
         i += 1
 
-    # 对缺失的键做安全补插（支持最多 2 层，如 notify.bark_url / notify.bark_group）
+    # 对缺失的键做安全补插
     if pending:
-        missing_by_parent: dict[str, list[tuple[str, Any]]] = {}
+        missing_by_parent: dict[str, list[tuple[str, Any, str]]] = {}
         for path, val in pending.items():
             if '.' in path:
                 parent, leaf = path.rsplit('.', 1)
-                missing_by_parent.setdefault(parent, []).append((leaf, val))
+                missing_by_parent.setdefault(parent, []).append((leaf, val, path))
             else:
-                missing_by_parent.setdefault('', []).append((path, val))
+                missing_by_parent.setdefault('', []).append((path, val, path))
 
         for parent, kv_list in missing_by_parent.items():
             if not parent:
                 if out and out[-1].strip():
                     out.append('')
-                for leaf, val in kv_list:
-                    out.append(f'{leaf}: {_format_yaml_value(val)}')
+                for leaf, val, full_path in kv_list:
+                    out.append(f'{leaf}: {_format_yaml_value(val, multiline_list=(full_path in _MULTILINE_LIST_KEYS), force_quote=(full_path in _FORCE_QUOTE_KEYS))}')
                 continue
-            # 找父级所在行并插在其后
             inserted = False
             p_stack: list[tuple[int, str]] = []
             for idx, line in enumerate(out):
@@ -179,7 +266,10 @@ def patch_yaml_lines(text: str, updates: dict[str, Any]) -> str:
                 p_stack.append((ind, m.group(2)))
                 if '.'.join(k for _, k in p_stack) == parent:
                     child_indent = ' ' * (ind + 2)
-                    insert_lines = [f'{child_indent}{leaf}: {_format_yaml_value(val)}' for leaf, val in kv_list]
+                    insert_lines = [
+                        f'{child_indent}{leaf}: {_format_yaml_value(val, indent_str=child_indent, multiline_list=(full_path in _MULTILINE_LIST_KEYS), force_quote=(full_path in _FORCE_QUOTE_KEYS))}'
+                        for leaf, val, full_path in kv_list
+                    ]
                     out[idx + 1:idx + 1] = insert_lines
                     inserted = True
                     break
@@ -187,8 +277,8 @@ def patch_yaml_lines(text: str, updates: dict[str, Any]) -> str:
                 if out and out[-1].strip():
                     out.append('')
                 out.append(f'{parent}:')
-                for leaf, val in kv_list:
-                    out.append(f'  {leaf}: {_format_yaml_value(val)}')
+                for leaf, val, full_path in kv_list:
+                    out.append(f'  {leaf}: {_format_yaml_value(val, indent_str="  ", multiline_list=(full_path in _MULTILINE_LIST_KEYS), force_quote=(full_path in _FORCE_QUOTE_KEYS))}')
 
     result = '\n'.join(out)
     parsed = yaml.safe_load(result)
@@ -204,6 +294,35 @@ def _deep_get(data: dict, path: str, default=None):
             return default
         cur = cur[part]
     return cur
+
+
+def _format_cli_args(items: Any) -> str:
+    """把 ffmpeg 参数列表按 ``-flag value`` 成对换行显示，方便阅读与修改。"""
+    if not isinstance(items, list):
+        return ''
+    vals = [str(x) for x in items]
+    lines: list[str] = []
+    idx = 0
+    while idx < len(vals):
+        cur = vals[idx]
+        if cur.startswith('-') and idx + 1 < len(vals) and not vals[idx + 1].startswith('-'):
+            lines.append(f'{cur} {vals[idx + 1]}')
+            idx += 2
+        else:
+            lines.append(cur)
+            idx += 1
+    return '\n'.join(lines)
+
+
+def _parse_cli_args(raw: str, label: str) -> list[str]:
+    """解析空格/换行分隔的 ffmpeg 参数列表。"""
+    text = (raw or '').strip()
+    if not text:
+        return []
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError as e:
+        raise ValueError(f'{label} 格式有误（检查引号是否闭合）：{e}')
 
 
 def _mask_bark_url(url: str) -> str:
@@ -256,6 +375,13 @@ def _clean_delay_path(data: dict) -> str:
     return 'clean_args_task_default.dm_video.delay'
 
 
+def _normalize_hex6(raw: Any, default: str = '222222') -> str:
+    s = str(raw if raw is not None else default).strip().lstrip('#')
+    if _HEX6_RE.match(s):
+        return s.lower()
+    return default
+
+
 def read_global_settings(global_path: str, cookie_path: str | None = None) -> dict:
     """读取 global.yml 常用核心设置（脱敏，用于 `/settings` 表单展示）。"""
     data = {}
@@ -270,7 +396,6 @@ def read_global_settings(global_path: str, cookie_path: str | None = None) -> di
     clean_sec = int(_deep_get(data, _clean_delay_path(data), 86400) or 86400)
     bark_url = str(_deep_get(data, 'notify.bark_url', '') or '').strip()
     bark_group = str(_deep_get(data, 'notify.bark_group', 'DMR录播') or 'DMR录播').strip()
-    # 检查 .login_info/bark_url.txt 是否也有配置
     bark_file_set = False
     try:
         from DMR.paths import ROOT
@@ -281,23 +406,49 @@ def read_global_settings(global_path: str, cookie_path: str | None = None) -> di
     except Exception:
         pass
 
+    gop = _deep_get(data, 'render_args.dmrender.gop_multiplier', 4)
+    vencoder_args = _deep_get(data, 'render_args.dmrender.vencoder_args') or []
+    aencoder_args = _deep_get(data, 'render_args.dmrender.aencoder_args') or []
+    fb_args = _deep_get(data, 'render_args.dmrender.fallback_vencoder_args') or []
+
     return {
+        # 录制与守护
         'segment_min': max(1, round(seg_sec / 60)),
         'stop_wait_time': int(_deep_get(data, 'download_args.live.stop_wait_time', 120) or 120),
         'discard_bad_stream': bool(_deep_get(data, 'download_args.live.advanced_video_args.discard_bad_stream', True)),
         'segment_on_resolution_change': bool(_deep_get(data, 'download_args.live.advanced_video_args.segment_on_resolution_change', True)),
+        # 弹幕完整样式
+        'dm_format': str(_deep_get(data, 'download_args.live.dm_format', 'ass') or 'ass'),
+        'font': str(_deep_get(data, 'download_args.live.font', 'Source Han Sans SC') or 'Source Han Sans SC'),
         'fontsize': int(_deep_get(data, 'download_args.live.fontsize', 30) or 30),
+        'auto_fontsize': bool(_deep_get(data, 'download_args.live.auto_fontsize', True)),
+        'margin_h': float(_deep_get(data, 'download_args.live.margin_h', 2) if _deep_get(data, 'download_args.live.margin_h') is not None else 2),
+        'margin_w': float(_deep_get(data, 'download_args.live.margin_w', 0.14) if _deep_get(data, 'download_args.live.margin_w') is not None else 0.14),
         'dmrate': float(_deep_get(data, 'download_args.live.dmrate', 0.2) or 0.2),
-        'opacity': float(_deep_get(data, 'download_args.live.opacity', 0.84) or 0.84),
+        'dst': int(_deep_get(data, 'download_args.live.dst', 12) if _deep_get(data, 'download_args.live.dst') is not None else 12),
         'dmduration': int(_deep_get(data, 'download_args.live.dmduration', 12) or 12),
+        'opacity': float(_deep_get(data, 'download_args.live.opacity', 0.84) or 0.84),
+        'outlinecolor': _normalize_hex6(_deep_get(data, 'download_args.live.outlinecolor', '222222')),
+        'outlinesize': float(_deep_get(data, 'download_args.live.outlinesize', 0.44) if _deep_get(data, 'download_args.live.outlinesize') is not None else 0.44),
         'gift_enabled': ('gift' in dm_types) or ('all' in dm_types),
+        # 渲染与编码参数
+        'vencoder': str(_deep_get(data, 'render_args.dmrender.vencoder', 'hevc_qsv') or 'hevc_qsv'),
+        'vencoder_args_text': _format_cli_args(vencoder_args),
+        'aencoder': str(_deep_get(data, 'render_args.dmrender.aencoder', 'libopus') or 'libopus'),
+        'aencoder_args_text': _format_cli_args(aencoder_args),
+        'fallback_vencoder': str(_deep_get(data, 'render_args.dmrender.fallback_vencoder') or ''),
+        'fallback_vencoder_args_text': _format_cli_args(fb_args),
+        'gop_multiplier': '' if gop is None else str(gop),
         'source_health_check': bool(_deep_get(data, 'render_args.dmrender.source_health_check', True)),
         'hw_retry': int(_deep_get(data, 'render_args.dmrender.hw_retry', 2) or 0),
+        'hw_retry_delay': int(_deep_get(data, 'render_args.dmrender.hw_retry_delay', 60) or 60),
+        # 跳过上传
         'skip_enabled': bool(_deep_get(data, 'render_args.dmrender.skip_upload_rule.enabled', True)),
         'skip_landscape': bool(_deep_get(data, 'render_args.dmrender.skip_upload_rule.skip_landscape', True)),
         'skip_require_landscape': bool(_deep_get(data, 'render_args.dmrender.skip_upload_rule.skip_require_landscape', True)),
         'skip_bitrate_kbps': int(_deep_get(data, 'render_args.dmrender.skip_upload_rule.skip_bitrate_kbps', 2500) or 0),
         'skip_fps': int(_deep_get(data, 'render_args.dmrender.skip_upload_rule.skip_fps', 40) or 0),
+        # 清理与磁盘水位
         'clean_delay_hours': max(1, round(clean_sec / 3600)),
         'disk_guard_enabled': bool(_deep_get(data, 'maintenance.disk_guard.enabled', True)),
         'warn_gb': int(_deep_get(data, 'maintenance.disk_guard.warn_gb', 120) or 120),
@@ -306,6 +457,7 @@ def read_global_settings(global_path: str, cookie_path: str | None = None) -> di
         'log_keep_days': int(_deep_get(data, 'maintenance.log_keep_days', 14) or 14),
         'doctor_enabled': bool(_deep_get(data, 'maintenance.doctor.enabled', True)),
         'doctor_at': str(_deep_get(data, 'maintenance.doctor.at', '05:00') or '05:00'),
+        # 通知与 Cookie
         'bark_configured': bool(bark_url) or bark_file_set,
         'bark_masked': _mask_bark_url(bark_url) if bark_url else ('（使用 .login_info/bark_url.txt）' if bark_file_set else '未配置'),
         'bark_group': bark_group,
@@ -332,11 +484,15 @@ def _parse_float_range(form, key: str, label: str, lo: float, hi: float) -> floa
         raise ValueError(f'{label} 必须是数字。')
     if not (lo <= v <= hi):
         raise ValueError(f'{label} 必须在 {lo}～{hi} 之间。')
-    return round(v, 2)
+    r = round(v, 3)
+    return int(r) if r.is_integer() and '.' not in raw else r
 
 
 def save_global_settings(global_path: str, form) -> dict:
-    """校验表单、备份原文件并保留注释原子写回 ``global.yml``。"""
+    """校验表单、备份原文件并保留注释原子写回 ``global.yml``。
+
+    新增加的渲染编码与弹幕样式字段在旧表单未提交时自动跳过（向后兼容）。
+    """
     if not os.path.isfile(global_path):
         raise ValueError(f'找不到全局配置文件：{global_path}')
 
@@ -406,6 +562,60 @@ def save_global_settings(global_path: str, form) -> dict:
         'maintenance.doctor.at': doctor_at,
     }
 
+    # ── 扩展弹幕样式参数（仅当表单中携带时更新，兼容旧表单） ──
+    if 'font' in form:
+        font = str(form.get('font') or '').strip()
+        if not font:
+            raise ValueError('弹幕字体名称不能为空。')
+        updates['download_args.live.font'] = font
+    if 'margin_h' in form:
+        updates['download_args.live.margin_h'] = _parse_float_range(form, 'margin_h', '弹幕行距 (margin_h)', 0, 500)
+    if 'margin_w' in form:
+        updates['download_args.live.margin_w'] = _parse_float_range(form, 'margin_w', '弹幕左右间距 (margin_w)', -1, 500)
+    if 'dst' in form:
+        updates['download_args.live.dst'] = _parse_int_range(form, 'dst', '距顶部距离 (dst)', 0, 1080)
+    if 'outlinesize' in form:
+        updates['download_args.live.outlinesize'] = _parse_float_range(form, 'outlinesize', '弹幕描边宽度', 0, 10)
+    if 'outlinecolor' in form:
+        oc = str(form.get('outlinecolor') or '').strip().lstrip('#')
+        if not _HEX6_RE.match(oc):
+            raise ValueError('弹幕描边颜色必须是 6 位十六进制（例如 222222）。')
+        updates['download_args.live.outlinecolor'] = oc.lower()
+    # checkbox 只有在新版完整表单提交（带 _dm_full_form 标记）时才覆盖，避免旧提交误关
+    if form.get('_dm_full_form') == '1':
+        updates['download_args.live.auto_fontsize'] = form.get('auto_fontsize') == 'on'
+
+    # ── 扩展渲染编码参数 ──
+    if 'vencoder' in form:
+        ve = str(form.get('vencoder') or '').strip()
+        if not ve:
+            raise ValueError('视频编码器不能为空。')
+        updates['render_args.dmrender.vencoder'] = ve
+    if 'vencoder_args' in form:
+        updates['render_args.dmrender.vencoder_args'] = _parse_cli_args(form.get('vencoder_args') or '', '视频编码参数')
+    if 'aencoder' in form:
+        ae = str(form.get('aencoder') or '').strip()
+        if not ae:
+            raise ValueError('音频编码器不能为空。')
+        updates['render_args.dmrender.aencoder'] = ae
+    if 'aencoder_args' in form:
+        updates['render_args.dmrender.aencoder_args'] = _parse_cli_args(form.get('aencoder_args') or '', '音频编码参数')
+    if 'fallback_vencoder' in form:
+        fb = str(form.get('fallback_vencoder') or '').strip()
+        updates['render_args.dmrender.fallback_vencoder'] = fb or None
+    if 'fallback_vencoder_args' in form:
+        updates['render_args.dmrender.fallback_vencoder_args'] = _parse_cli_args(
+            form.get('fallback_vencoder_args') or '', '降级软编参数'
+        )
+    if 'gop_multiplier' in form:
+        gm = str(form.get('gop_multiplier') or '').strip()
+        if not gm:
+            updates['render_args.dmrender.gop_multiplier'] = None
+        else:
+            updates['render_args.dmrender.gop_multiplier'] = _parse_int_range(form, 'gop_multiplier', '关键帧间隔 (秒)', 1, 30)
+    if 'hw_retry_delay' in form:
+        updates['render_args.dmrender.hw_retry_delay'] = _parse_int_range(form, 'hw_retry_delay', '硬编重试间隔(秒)', 5, 600)
+
     bark_group = str(form.get('bark_group') or '').strip()
     if bark_group:
         updates['notify.bark_group'] = bark_group
@@ -417,7 +627,6 @@ def save_global_settings(global_path: str, form) -> dict:
 
     new_text = patch_yaml_lines(orig_text, updates)
 
-    # 先自动备份到 .temp/
     try:
         os.makedirs(TEMP, exist_ok=True)
         bak_path = os.path.join(TEMP, f'global.yml.bak-{time.strftime("%Y%m%d-%H%M%S")}')
@@ -476,14 +685,12 @@ def apply_task_form(yaml_text: str, form) -> str:
     if not url:
         raise ValueError('直播间地址不能为空。')
 
-    # 保留顶部注释行
     header_lines = []
     for line in (yaml_text or '').replace('\r\n', '\n').splitlines():
-        if line.strip().startswith('#') or (header_lines and not line.strip()):
-            if line.strip().startswith('#'):
-                header_lines.append(line)
-            else:
-                break
+        if line.strip().startswith('#'):
+            header_lines.append(line)
+        elif header_lines and not line.strip():
+            break
         else:
             break
 

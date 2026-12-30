@@ -256,6 +256,182 @@ class WebUIGuiHubTestCase(DMRTestCase):
         self.assertEqual(cmd, [r'C:\Edge\msedge.exe', '--app=http://127.0.0.1:5000/', '--window-size=1280,820'])
         self.assertIsNone(ow.build_app_launch_cmd('http://127.0.0.1:5000/', browser_exe=''))
 
+    def test_patch_yaml_lines_replaces_multiline_flow_lists(self):
+        from DMR.WebService.settings_store import patch_yaml_lines
+
+        src = (
+            "render_args:\n"
+            "  dmrender:\n"
+            "    vencoder: hevc_qsv  # 视频编码\n"
+            "    vencoder_args: [\n"
+            "      '-preset', 'medium',\n"
+            "      '-global_quality:v', '30',\n"
+            "      '-tag:v', 'hvc1',\n"
+            "    ]\n"
+            "    aencoder: libopus\n"
+            "    aencoder_args: [\n"
+            "      '-b:a', '96k',\n"
+            "      '-vbr:a', 'on',\n"
+            "    ]\n"
+            "    output_resize: ~\n"
+            "download_args:\n"
+            "  live:\n"
+            "    outlinecolor: 222222\n"
+            "    outlinesize: 0.44\n"
+        )
+        patched = patch_yaml_lines(src, {
+            'render_args.dmrender.vencoder': 'libx265',
+            'render_args.dmrender.vencoder_args': ['-preset', 'veryfast', '-crf', '28'],
+            'render_args.dmrender.aencoder': 'aac',
+            'render_args.dmrender.aencoder_args': ['-b:a', '128k'],
+            'download_args.live.outlinecolor': '00ff88',
+        })
+        self.assertIn('# 视频编码', patched)
+        parsed = yaml.safe_load(patched)
+        self.assertEqual(parsed['render_args']['dmrender']['vencoder'], 'libx265')
+        self.assertEqual(parsed['render_args']['dmrender']['vencoder_args'], ['-preset', 'veryfast', '-crf', '28'])
+        self.assertEqual(parsed['render_args']['dmrender']['aencoder'], 'aac')
+        self.assertEqual(parsed['render_args']['dmrender']['aencoder_args'], ['-b:a', '128k'])
+        self.assertEqual(parsed['render_args']['dmrender']['output_resize'], None)
+        self.assertEqual(parsed['download_args']['live']['outlinecolor'], '00ff88')
+
+    def test_settings_save_full_render_and_danmaku_params(self):
+        with open(self.global_yml, 'r', encoding='utf-8') as f:
+            base = f.read()
+        base += (
+            "    font: Source Han Sans SC\n"
+            "    margin_h: 2\n"
+            "    margin_w: 0.14\n"
+            "    dst: 12\n"
+            "    auto_fontsize: true\n"
+            "    outlinecolor: 222222\n"
+            "    outlinesize: 0.44\n"
+        )
+        # 插回 download_args.live 下面而不是 EOF，改用单独结构
+        full_yml = (
+            "download_args:\n"
+            "  live:\n"
+            "    segment: 3600\n"
+            "    stop_wait_time: 120\n"
+            "    advanced_video_args:\n"
+            "      discard_bad_stream: true\n"
+            "      segment_on_resolution_change: true\n"
+            "    font: Source Han Sans SC\n"
+            "    fontsize: 30\n"
+            "    margin_h: 2\n"
+            "    margin_w: 0.14\n"
+            "    dmrate: 0.2\n"
+            "    dst: 12\n"
+            "    dmduration: 12\n"
+            "    opacity: 0.84\n"
+            "    auto_fontsize: true\n"
+            "    outlinecolor: 222222\n"
+            "    outlinesize: 0.44\n"
+            "    dm_filter:\n"
+            "      dm_type: [danmaku, gift]\n"
+            "render_args:\n"
+            "  dmrender:\n"
+            "    vencoder: hevc_qsv\n"
+            "    vencoder_args: [\n"
+            "      '-preset', 'medium',\n"
+            "      '-global_quality:v', '30',\n"
+            "    ]\n"
+            "    aencoder: libopus\n"
+            "    aencoder_args: [\n"
+            "      '-b:a', '96k',\n"
+            "      '-vbr:a', 'on',\n"
+            "    ]\n"
+            "    fallback_vencoder: libx265\n"
+            "    fallback_vencoder_args: [\n"
+            "      '-preset', 'veryfast',\n"
+            "      '-crf', '28',\n"
+            "    ]\n"
+            "    gop_multiplier: 4\n"
+            "    source_health_check: true\n"
+            "    hw_retry: 2\n"
+            "    hw_retry_delay: 60\n"
+            "    skip_upload_rule:\n"
+            "      enabled: true\n"
+            "      skip_landscape: true\n"
+            "      skip_require_landscape: true\n"
+            "      skip_bitrate_kbps: 2500\n"
+            "      skip_fps: 40\n"
+            "clean_args_task_default:\n"
+            "  dm_video:\n"
+            "    delay: 86400\n"
+            "maintenance:\n"
+            "  log_keep_days: 14\n"
+            "  disk_guard:\n"
+            "    enabled: true\n"
+            "    warn_gb: 120\n"
+            "    critical_gb: 60\n"
+            "    emergency_gb: 20\n"
+            "  doctor:\n"
+            "    enabled: true\n"
+            "    at: '05:00'\n"
+        )
+        with open(self.global_yml, 'w', encoding='utf-8') as f:
+            f.write(full_yml)
+
+        payload = {
+            '_dm_full_form': '1',
+            'segment_min': '60', 'stop_wait_time': '120',
+            'discard_bad_stream': 'on', 'segment_on_resolution_change': 'on',
+            'vencoder': 'hevc_qsv',
+            'vencoder_args': '-preset slow\n-global_quality:v 26\n-tag:v hvc1\n-movflags +faststart',
+            'aencoder': 'libopus',
+            'aencoder_args': '-b:a 128k\n-vbr:a on',
+            'fallback_vencoder': 'libx265',
+            'fallback_vencoder_args': '-preset veryfast -crf 30',
+            'gop_multiplier': '',
+            'hw_retry': '3', 'hw_retry_delay': '45',
+            'source_health_check': 'on',
+            'skip_enabled': 'on', 'skip_landscape': 'on', 'skip_require_landscape': 'on',
+            'skip_bitrate_kbps': '2500', 'skip_fps': '40',
+            'font': 'Microsoft YaHei', 'fontsize': '34',
+            'margin_h': '4', 'margin_w': '-1',
+            'dmrate': '0.3', 'dst': '20', 'dmduration': '14', 'opacity': '0.9',
+            'outlinecolor': '1a2b3c', 'outlinesize': '1.2',
+            'gift_enabled': 'on',
+            'clean_delay_hours': '24', 'disk_guard_enabled': 'on',
+            'warn_gb': '120', 'critical_gb': '60', 'emergency_gb': '20',
+            'log_keep_days': '14', 'doctor_enabled': 'on', 'doctor_at': '05:00',
+        }
+        r = self.client.post('/settings', data=payload, follow_redirects=True)
+        self.assertIn('已保存', r.get_data(as_text=True))
+        d = yaml.safe_load(open(self.global_yml, encoding='utf-8'))
+        dr = d['render_args']['dmrender']
+        dl = d['download_args']['live']
+        self.assertEqual(dr['vencoder_args'], ['-preset', 'slow', '-global_quality:v', '26', '-tag:v', 'hvc1', '-movflags', '+faststart'])
+        self.assertEqual(dr['aencoder_args'], ['-b:a', '128k', '-vbr:a', 'on'])
+        self.assertIsNone(dr['gop_multiplier'])
+        self.assertEqual(dr['hw_retry_delay'], 45)
+        self.assertEqual(dl['font'], 'Microsoft YaHei')
+        self.assertEqual(dl['margin_w'], -1)
+        self.assertEqual(dl['outlinecolor'], '1a2b3c')
+        self.assertEqual(dl['outlinesize'], 1.2)
+        self.assertFalse(dl['auto_fontsize'])
+
+        # 非法 hex 和未闭合引号被拒绝
+        bad1 = dict(payload, outlinecolor='zzz123')
+        r1 = self.client.post('/settings', data=bad1, follow_redirects=True)
+        self.assertIn('6 位十六进制', r1.get_data(as_text=True))
+        bad2 = dict(payload, vencoder_args='-preset "unclosed')
+        r2 = self.client.post('/settings', data=bad2, follow_redirects=True)
+        self.assertIn('引号', r2.get_data(as_text=True))
+
+    def test_index_has_first_screen_quick_ops_and_no_table(self):
+        r = self.client.get('/')
+        body = r.get_data(as_text=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('快捷控制台', body)
+        self.assertIn('data-ops="doctor"', body)
+        self.assertIn('data-ops="push_apply"', body)
+        self.assertIn('data-runtime-action="restart"', body)
+        self.assertIn('data-runtime-action="stop"', body)
+        self.assertIn('<svg', body)
+        self.assertNotIn('<table', body)
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()

@@ -37,6 +37,62 @@
     </div>
 </div>
 
+<div class="card quick-ops-card">
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            快捷控制台
+        </h2>
+        <span class="hint" style="margin:0;">常用运维直达</span>
+    </div>
+    <div class="quick-ops-grid" id="home-ops-bar">
+        <button type="button" class="quick-op-btn op-accent" data-runtime-action="restart">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>重启 DMR</span>
+        </button>
+        <button type="button" class="quick-op-btn op-ok" data-ops="doctor" data-label="一键体检">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            <span>一键体检</span>
+        </button>
+        <button type="button" class="quick-op-btn op-info" data-ops="push_apply" data-label="推送双仓">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>推送双仓</span>
+        </button>
+        <button type="button" class="quick-op-btn" data-ops="push_preview" data-label="推送预览">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>推送预览</span>
+        </button>
+        <button type="button" class="quick-op-btn" data-ops="post_boot" data-label="重启后检查">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+            <span>重启后检查</span>
+        </button>
+        <button type="button" class="quick-op-btn" data-ops="check_cookie" data-label="Cookie 自检">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <span>Cookie 自检</span>
+        </button>
+        <a class="quick-op-btn" href="{{ url_for('add_room') }}">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            <span>加主播</span>
+        </a>
+        <a class="quick-op-btn" href="{{ url_for('settings_page') }}">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>全局设置</span>
+        </a>
+        <button type="button" class="quick-op-btn op-danger" data-runtime-action="stop">
+            <svg class="op-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            <span>停止 DMR</span>
+        </button>
+    </div>
+    <div class="hint rt-hint" id="home-ops-hint" style="display:none;"></div>
+    <div id="home-ops-wrap" class="ops-output-wrap" style="display:none;">
+        <div class="ops-output-head">
+            <span id="home-ops-title">输出</span>
+            <button type="button" class="btn-secondary btn-sm" id="home-ops-close">收起</button>
+        </div>
+        <pre id="home-ops-output" class="ops-output"></pre>
+    </div>
+</div>
+
 <div class="card">
     <div class="card-head live-card-head">
         <h2 class="live-head">
@@ -224,5 +280,18 @@
     });
 
     startPolling();
+</script>
+<script src="{{ url_for('static', filename='ops_ui.js') }}"></script>
+<script>
+    if (window.DmrOps) {
+        window.DmrOps.bind({
+            barId: 'home-ops-bar',
+            hintId: 'home-ops-hint',
+            outputWrapId: 'home-ops-wrap',
+            outputTitleId: 'home-ops-title',
+            outputId: 'home-ops-output',
+            closeId: 'home-ops-close'
+        });
+    }
 </script>
 {% endblock %}
