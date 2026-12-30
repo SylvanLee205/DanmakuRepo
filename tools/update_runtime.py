@@ -31,8 +31,9 @@ except Exception:
     pass
 
 FFMPEG_WIN_URLS = (
-    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip',
     'https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip',
+    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
 )
 
 

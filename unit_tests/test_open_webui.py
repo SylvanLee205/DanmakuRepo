@@ -152,6 +152,70 @@ class OpenWebUITestCase(DMRTestCase):
         finally:
             logger.removeHandler(handler)
 
+    def test_log_runtime_env_formats_python_ffmpeg_rclone(self):
+        import importlib.util
+        import logging
+        import os
+        import main as main_mod
+
+        class _MemHandler(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.records = []
+
+            def emit(self, record):
+                self.records.append((record.levelno, record.getMessage()))
+
+        logger = logging.getLogger('test.runtime_env')
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        handler = _MemHandler()
+        logger.addHandler(handler)
+        try:
+            fake_env = {
+                'python': {'version': '3.11.9'},
+                'tools': {
+                    'ffmpeg': {
+                        'found': True,
+                        'in_project_tools': True,
+                        'version': 'ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers',
+                    },
+                    'rclone': {
+                        'found': True,
+                        'version': 'rclone v1.75.1',
+                    },
+                },
+            }
+            orig_spec = importlib.util.spec_from_file_location
+            orig_mod = importlib.util.module_from_spec
+
+            class _FakeMod:
+                @staticmethod
+                def collect_runtime_env(root=None, refresh=False):
+                    return fake_env
+
+            def _fake_loader(spec):
+                return _FakeMod()
+
+            with mock.patch('importlib.util.spec_from_file_location', return_value=mock.Mock(loader=mock.Mock())), \
+                 mock.patch('importlib.util.module_from_spec', side_effect=_fake_loader):
+                line = main_mod._log_runtime_env(logger)
+
+            self.assertEqual(line, 'Python 3.11.9 · FFmpeg 9.1-full_build-www.gyan.dev [tools/] · Rclone v1.75.1')
+            self.assertEqual(len(handler.records), 1)
+            self.assertEqual(handler.records[0][0], logging.INFO)
+            self.assertNotIn('Copyright', handler.records[0][1])
+
+            # 异常时静默降级不抛出
+            handler.records.clear()
+            with mock.patch('importlib.util.spec_from_file_location', side_effect=RuntimeError('boom')):
+                err_line = main_mod._log_runtime_env(logger)
+            self.assertEqual(err_line, '')
+            self.assertTrue(all(lv == logging.DEBUG for lv, _ in handler.records))
+            _ = (orig_spec, orig_mod, os)
+        finally:
+            logger.removeHandler(handler)
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()

@@ -543,6 +543,57 @@ def _log_build_id(logger):
             pass
 
 
+def _log_runtime_env(logger) -> str:
+    """启动时记录运行环境版本（Python / FFmpeg 及来源 / Rclone）。
+
+    返回精简的单行摘要，供实体控制台横幅复用；任何异常均只记 debug，
+    绝不阻断启动。
+    """
+    try:
+        import importlib.util
+        import re
+
+        root = os.path.dirname(os.path.abspath(__file__))
+        mod_path = os.path.join(root, 'tools', 'update_runtime.py')
+        spec = importlib.util.spec_from_file_location('_dmr_update_runtime', mod_path)
+        if not spec or not spec.loader:
+            return ''
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        env = mod.collect_runtime_env(root=root, refresh=False) or {}
+
+        py_ver = (env.get('python') or {}).get('version') or '?'
+        tools = env.get('tools') or {}
+
+        def _short(name: str, raw: str) -> str:
+            s = str(raw or '').strip()
+            s = re.sub(r'\s+Copyright\s*\(c\).*$', '', s, flags=re.IGNORECASE).strip()
+            s = re.sub(rf'^{re.escape(name)}\s+version\s+', '', s, flags=re.IGNORECASE).strip()
+            s = re.sub(rf'^{re.escape(name)}\s+', '', s, flags=re.IGNORECASE).strip()
+            return s or '可用'
+
+        ff = tools.get('ffmpeg') or {}
+        if ff.get('found'):
+            ff_src = 'tools/' if ff.get('in_project_tools') else '系统'
+            ff_txt = f'{_short("ffmpeg", ff.get("version"))} [{ff_src}]'
+        else:
+            ff_txt = '未找到'
+
+        rc = tools.get('rclone') or {}
+        rc_txt = _short('rclone', rc.get('version')) if rc.get('found') else '未找到'
+
+        line = f'Python {py_ver} · FFmpeg {ff_txt} · Rclone {rc_txt}'
+        logger.info('运行环境: %s', line)
+        return line
+    except Exception as e:
+        try:
+            logger.debug('读取运行环境失败（不影响启动）: %s: %s',
+                         type(e).__name__, e)
+        except Exception:
+            pass
+        return ''
+
+
 if __name__ == '__main__':    
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', default='configs/global.yml')
@@ -677,6 +728,7 @@ if __name__ == '__main__':
 
     logger.debug(f'VERSION: {VERSION}')
     _log_build_id(logger)
+    _rt_line = _log_runtime_env(logger)
 
     # 启动横幅：因为静默模式下控制台没有 INFO 日志，很容易看不出程序还在跑。
     # 用 print 直接输出（不经 logger），确保任何级别下都显示。
@@ -688,6 +740,8 @@ if __name__ == '__main__':
         print()
         print('=' * 56)
         print(f'  DanmakuRepo {VERSION} 已启动')
+        if _rt_line:
+            print(f'  运行环境: {_rt_line}')
         print(f'  完整日志: {log_file}')
         if _console_level >= PROGRESS:
             print(f'  输出级别: {_lvl_txt}（详细日志见文件）')
