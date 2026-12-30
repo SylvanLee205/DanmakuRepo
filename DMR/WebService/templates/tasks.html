@@ -1,8 +1,15 @@
 {% extends "base.html" %}
 
 {% block content %}
+<div class="tasks-grid">
 <div class="card">
-    <h2>渲染队列</h2>
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+            渲染队列
+        </h2>
+        <span class="count-pill" id="cnt-render">{{ render_tasks|length }}</span>
+    </div>
     <div id="render-tasks" class="table-scroll">
         {% if render_tasks %}
         <table>
@@ -32,46 +39,19 @@
             </tbody>
         </table>
         {% else %}
-        <p>当前没有正在渲染的任务。</p>
+        <p class="empty">当前没有正在渲染的任务。</p>
         {% endif %}
     </div>
 </div>
 
 <div class="card">
-    <h2>渲染失败任务</h2>
-    <div id="failed-renders" class="table-scroll">
-        {% if failed_renders %}
-        <table>
-            <thead>
-                <tr>
-                    <th>视频</th>
-                    <th>输出</th>
-                    <th>模式</th>
-                    <th>操作</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for task in failed_renders %}
-                <tr>
-                    <td>{{ task.video }}</td>
-                    <td data-label="输出">{{ task.output }}</td>
-                    <td data-label="模式">{{ task.mode }}</td>
-                    <td class="cell-actions">
-                        <button class="mini" data-action="retry-render" data-uuid="{{ task.uuid }}">重试</button>
-                        <button class="mini" data-action="delete-render" data-uuid="{{ task.uuid }}" style="background-color: #dc3545; color:#fff;">删除</button>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        {% else %}
-        <p>没有失败的渲染任务。</p>
-        {% endif %}
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            上传队列
+        </h2>
+        <span class="count-pill" id="cnt-upload">{{ upload_tasks|length }}</span>
     </div>
-</div>
-
-<div class="card">
-    <h2>上传队列</h2>
     <div id="upload-tasks" class="table-scroll">
         {% if upload_tasks %}
         <table>
@@ -105,13 +85,58 @@
             </tbody>
         </table>
         {% else %}
-        <p>当前没有正在上传的任务。</p>
+        <p class="empty">当前没有正在上传的任务。</p>
         {% endif %}
     </div>
 </div>
 
 <div class="card">
-    <h2>上传失败任务</h2>
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+            渲染失败任务
+        </h2>
+        <span class="count-pill" id="cnt-fail-render">{{ failed_renders|length }}</span>
+    </div>
+    <div id="failed-renders" class="table-scroll">
+        {% if failed_renders %}
+        <table>
+            <thead>
+                <tr>
+                    <th>视频</th>
+                    <th>输出</th>
+                    <th>模式</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for task in failed_renders %}
+                <tr>
+                    <td>{{ task.video }}</td>
+                    <td data-label="输出">{{ task.output }}</td>
+                    <td data-label="模式">{{ task.mode }}</td>
+                    <td class="cell-actions">
+                        <button class="mini" data-action="retry-render" data-uuid="{{ task.uuid }}">重试</button>
+                        <button class="mini" data-action="delete-render" data-uuid="{{ task.uuid }}" style="background-color: #dc3545; color:#fff;">删除</button>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="empty">没有失败的渲染任务。</p>
+        {% endif %}
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            上传失败任务
+        </h2>
+        <span class="count-pill" id="cnt-fail-upload">{{ failed_tasks|length }}</span>
+    </div>
     <div id="failed-tasks" class="table-scroll">
         {% if failed_tasks %}
         <table>
@@ -140,9 +165,10 @@
             </tbody>
         </table>
         {% else %}
-        <p>没有失败的任务。</p>
+        <p class="empty">没有失败的任务。</p>
         {% endif %}
     </div>
+</div>
 </div>
 
 <script>
@@ -232,6 +258,16 @@
                 const key = JSON.stringify([data.render_tasks, data.failed_renders, data.upload_tasks, data.failed_tasks]);
                 if (key === _lastTasksKey) return;
                 _lastTasksKey = key;
+
+                const cr = document.getElementById('cnt-render');
+                if (cr) cr.textContent = (data.render_tasks || []).length;
+                const cu = document.getElementById('cnt-upload');
+                if (cu) cu.textContent = (data.upload_tasks || []).length;
+                const cfr = document.getElementById('cnt-fail-render');
+                if (cfr) cfr.textContent = (data.failed_renders || []).length;
+                const cfu = document.getElementById('cnt-fail-upload');
+                if (cfu) cfu.textContent = (data.failed_tasks || []).length;
+
                 // Refresh Render Tasks
                 const renderDiv = document.getElementById('render-tasks');
                 if (data.render_tasks && data.render_tasks.length > 0) {
@@ -253,7 +289,7 @@
                     html += '</tbody></table>';
                     renderDiv.innerHTML = html;
                 } else {
-                    renderDiv.innerHTML = '<p>当前没有正在渲染的任务。</p>';
+                    renderDiv.innerHTML = '<p class="empty">当前没有正在渲染的任务。</p>';
                 }
 
                 // Refresh Failed Renders
@@ -274,7 +310,7 @@
                     html += '</tbody></table>';
                     failedRenderDiv.innerHTML = html;
                 } else {
-                    failedRenderDiv.innerHTML = '<p>没有失败的渲染任务。</p>';
+                    failedRenderDiv.innerHTML = '<p class="empty">没有失败的渲染任务。</p>';
                 }
 
                 // Refresh Upload Tasks
@@ -303,7 +339,7 @@
                     html += '</tbody></table>';
                     uploadDiv.innerHTML = html;
                 } else {
-                    uploadDiv.innerHTML = '<p>当前没有正在上传的任务。</p>';
+                    uploadDiv.innerHTML = '<p class="empty">当前没有正在上传的任务。</p>';
                 }
 
                 // Refresh Failed Tasks
@@ -327,7 +363,7 @@
                     html += '</tbody></table>';
                     failedDiv.innerHTML = html;
                 } else {
-                    failedDiv.innerHTML = '<p>没有失败的任务。</p>';
+                    failedDiv.innerHTML = '<p class="empty">没有失败的任务。</p>';
                 }
             })
             .catch(error => console.error('Error refreshing tasks:', error));

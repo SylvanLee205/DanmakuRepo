@@ -1591,22 +1591,26 @@ button.mini {
 }
 
 .quick-ops-card {
-    padding-top: 16px;
-    padding-bottom: 16px;
+    padding: 13px 18px;
 }
 .quick-ops-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
     gap: 8px;
     margin-top: 10px;
+}
+@media (min-width: 900px) {
+    .quick-ops-grid {
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+    }
 }
 .quick-op-btn {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 12px 8px;
+    gap: 5px;
+    padding: 9px 6px;
     border-radius: 10px;
     border: 1px solid var(--border-color);
     background-color: var(--surface);
@@ -1753,4 +1757,39 @@ button.mini {
 @media (max-width: 600px) {
     .quick-ops-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .dm-preview-stage { height: 150px; }
+}
+
+/* ── 去冗余精简布局：控制台折叠运维条 & 任务队列 2x2 网格（零渐变） ── */
+.ops-fold {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-color);
+}
+.ops-fold summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    font-size: 0.86em;
+    font-weight: 500;
+    user-select: none;
+}
+.ops-fold summary:hover {
+    color: var(--text-color);
+}
+.tasks-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+}
+.tasks-grid > .card {
+    margin-bottom: 0;
+}
+.tasks-grid .empty {
+    margin: 4px 0 0;
+    font-size: 0.9em;
+}
+@media (max-width: 860px) {
+    .tasks-grid {
+        grid-template-columns: 1fr;
+    }
 }

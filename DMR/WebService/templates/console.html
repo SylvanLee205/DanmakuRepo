@@ -23,47 +23,33 @@
         </div>
     </div>
     <div class="rt-grid">
-        <div class="rt-item"><span class="rt-k">进程 PID</span><span class="rt-v" id="rt-pid">—</span></div>
-        <div class="rt-item"><span class="rt-k">运行时长</span><span class="rt-v" id="rt-uptime">—</span></div>
-        <div class="rt-item"><span class="rt-k">启动时间</span><span class="rt-v" id="rt-boot">—</span></div>
+        <div class="rt-item"><span class="rt-k">进程 / 运行时长</span><span class="rt-v" id="rt-pid">—</span></div>
         <div class="rt-item"><span class="rt-k">版本 / 主机</span><span class="rt-v" id="rt-ver">—</span></div>
-        <div class="rt-item"><span class="rt-k">内存</span><span class="rt-v" id="rt-mem">—</span></div>
-        <div class="rt-item"><span class="rt-k">正在录制</span><span class="rt-v" id="rt-rec">—</span></div>
-        <div class="rt-item"><span class="rt-k">渲染 / 上传队列</span><span class="rt-v" id="rt-queue">—</span></div>
-        <div class="rt-item"><span class="rt-k">失败渲染 / 失败上传</span><span class="rt-v" id="rt-fail">—</span></div>
-    </div>
-    <div class="rt-grid-3">
+        <div class="rt-item"><span class="rt-k">内存 / 磁盘剩余</span><span class="rt-v" id="rt-mem">—</span></div>
+        <div class="rt-item"><span class="rt-k">录制 / 队列 / 失败</span><span class="rt-v" id="rt-rec">—</span></div>
         <div class="rt-item"><span class="rt-k">当前日志</span><span class="rt-v" id="rt-log">—</span></div>
-        <div class="rt-item"><span class="rt-k">日志最后写入</span><span class="rt-v" id="rt-logage">—</span></div>
+        <div class="rt-item"><span class="rt-k">最后写入</span><span class="rt-v" id="rt-logage">—</span></div>
         <div class="rt-item"><span class="rt-k">上次心跳</span><span class="rt-v" id="rt-hb">—</span></div>
-    </div>
-    <div class="rt-grid-3">
-        <div class="rt-item"><span class="rt-k">磁盘剩余</span><span class="rt-v" id="rt-disk">—</span></div>
-        <div class="rt-item"><span class="rt-k">24h 产出（成品 / 场次）</span><span class="rt-v" id="rt-24h">—</span></div>
-        <div class="rt-item"><span class="rt-k">WAL / 待清理</span><span class="rt-v" id="rt-db">—</span></div>
+        <div class="rt-item"><span class="rt-k">24h 产出 / WAL</span><span class="rt-v" id="rt-24h">—</span></div>
     </div>
     <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
-</div>
-
-<div class="card">
-    <div class="card-head">
-        <h2>运维工具箱</h2>
-        <span class="hint" id="ops-status" style="margin:0;">把原桌面脚本收拢到这里，点按钮直接看结果</span>
-    </div>
-    <div class="ops-bar" id="ops-bar">
-        <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="doctor" data-label="一键体检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>一键体检</button>
-        <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="post_boot" data-label="重启后检查"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>重启后检查</button>
-        <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="check_cookie" data-label="Cookie 自检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>Cookie 自检</button>
-        <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="push_preview" data-label="推送预览"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>推送预览</button>
-        <button type="button" class="btn-sm btn-with-ico" data-ops="push_apply" data-label="推送双仓"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>推送双仓</button>
-    </div>
-    <div id="ops-output-wrap" class="ops-output-wrap" style="display:none;">
-        <div class="ops-output-head">
-            <span id="ops-output-title">输出</span>
-            <button type="button" class="btn-secondary btn-sm" id="ops-close">收起</button>
+    <details class="ops-fold">
+        <summary>更多运维脚本（一键体检 / 推送双仓 / Cookie 自检…）</summary>
+        <div class="ops-bar" id="ops-bar">
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="doctor" data-label="一键体检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>一键体检</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="post_boot" data-label="重启后检查"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>重启后检查</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="check_cookie" data-label="Cookie 自检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>Cookie 自检</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="push_preview" data-label="推送预览"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>推送预览</button>
+            <button type="button" class="btn-sm btn-with-ico" data-ops="push_apply" data-label="推送双仓"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>推送双仓</button>
         </div>
-        <pre id="ops-output" class="ops-output"></pre>
-    </div>
+        <div id="ops-output-wrap" class="ops-output-wrap" style="display:none;">
+            <div class="ops-output-head">
+                <span id="ops-output-title">输出</span>
+                <button type="button" class="btn-secondary btn-sm" id="ops-close">收起</button>
+            </div>
+            <pre id="ops-output" class="ops-output"></pre>
+        </div>
+    </details>
 </div>
 
 <div class="card">
@@ -154,33 +140,30 @@
 
     function renderStatus(s) {
         setBadge(true, '运行中');
-        $('rt-pid').textContent = s.pid;
-        $('rt-uptime').textContent = s.uptime_text || fmtAge(s.uptime_seconds);
-        $('rt-boot').textContent = fmtTime(s.boot_time);
-        $('rt-ver').textContent = (s.version || '未知版本') + '\n' + (s.hostname || '—');
-        $('rt-mem').textContent = s.memory_mb != null ? s.memory_mb + ' MB' : '—';
-        var c = s.counts || {};
-        $('rt-rec').textContent = (c.recording || 0) + ' 路';
-        $('rt-queue').textContent = (c.render_queue || 0) + ' / ' + (c.upload_queue || 0);
-        $('rt-fail').textContent = (c.failed_renders || 0) + ' / ' + (c.failed_uploads || 0);
-        var lg = s.log || {};
-        $('rt-log').textContent = lg.file
-            ? (lg.file + ' · ' + fmtSize(lg.size))
-            : '未找到日志文件';
-        $('rt-logage').textContent = lg.age_seconds != null ? fmtAge(lg.age_seconds) : '—';
-        $('rt-hb').textContent = lg.last_heartbeat
-            ? (lg.last_heartbeat.ts + '  ' + lg.last_heartbeat.msg)
-            : '（本次启动后还没有心跳，每 30 分钟一条）';
+        var setText = function (id, txt) { var el = $(id); if (el) el.textContent = txt; };
         var m = s.metrics || {};
         var dk = m.disk || {};
         var p24 = m.pipeline_24h || {};
         var db = m.db || {};
-        $('rt-disk').textContent = dk.free_gb != null
-            ? (dk.free_gb + ' GB / ' + (dk.total_gb || '—') + ' GB')
-            : '—';
-        $('rt-24h').textContent = (p24.uploaded || 0) + ' / ' + (p24.sessions || 0);
-        $('rt-db').textContent = (db.wal_mb != null ? db.wal_mb + ' MB' : '—')
-            + ' / ' + (db.pending_clean || 0) + ' 项';
+        var c = s.counts || {};
+        var lg = s.log || {};
+
+        setText('rt-pid', s.pid + ' · ' + (s.uptime_text || fmtAge(s.uptime_seconds)));
+        setText('rt-ver', (s.version || '未知版本') + '\n' + (s.hostname || '—') + ' · 启动 ' + fmtTime(s.boot_time));
+        setText('rt-mem', (s.memory_mb != null ? s.memory_mb + ' MB' : '—')
+            + ' · 剩 ' + (dk.free_gb != null ? dk.free_gb + ' GB' : '—'));
+        setText('rt-rec', (c.recording || 0) + ' 路 · 队 ' + (c.render_queue || 0) + '/' + (c.upload_queue || 0)
+            + ' · 败 ' + (c.failed_renders || 0) + '/' + (c.failed_uploads || 0));
+        setText('rt-log', lg.file
+            ? (lg.file + ' · ' + fmtSize(lg.size))
+            : '未找到日志文件');
+        setText('rt-logage', lg.age_seconds != null ? fmtAge(lg.age_seconds) : '—');
+        setText('rt-hb', lg.last_heartbeat
+            ? (lg.last_heartbeat.ts + '  ' + lg.last_heartbeat.msg)
+            : '（每 30 分钟一条）');
+        setText('rt-24h', (p24.uploaded || 0) + '/' + (p24.sessions || 0)
+            + ' · WAL ' + (db.wal_mb != null ? db.wal_mb + ' MB' : '—')
+            + ' · 待删 ' + (db.pending_clean || 0));
         curBoot = s.boot_time;
     }
 

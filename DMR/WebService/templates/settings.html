@@ -7,7 +7,6 @@
             <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             全局设置
         </h2>
-        <button type="button" class="btn-danger-soft btn-with-ico" id="btn-settings-restart"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>重启 DMR 生效</button>
     </div>
     <p class="hint" style="margin-top:-4px;">
         修改会<strong>完整保留原注释</strong>并先自动备份到 <code>.temp/global.yml.bak-*</code>，再原子写入 <code>configs/global.yml</code>。保存后点「重启 DMR 生效」。
@@ -273,12 +272,15 @@
                     <input type="text" name="bark_group" value="{{ s.bark_group }}">
                 </label>
             </div>
+            <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+                <button type="button" class="btn-secondary btn-sm btn-with-ico" id="btn-test-notify"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>发送测试推送</button>
+                <span class="hint" id="notify-test-msg" style="margin:0;"></span>
+            </div>
         </div>
 
         <div class="sticky-save-bar">
             <button type="submit" class="btn-with-ico"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>保存全局设置</button>
-            <button type="button" class="btn-secondary btn-with-ico" id="btn-test-notify"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>发送测试推送</button>
-            <span class="hint" id="notify-test-msg" style="margin:0;"></span>
+            <button type="button" class="btn-danger-soft btn-with-ico" id="btn-settings-restart"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>重启 DMR 生效</button>
         </div>
     </form>
 </div>
@@ -303,8 +305,8 @@
     </p>
     <textarea id="cookie-input" rows="4" placeholder="粘贴小号 Cookie 字符串、JSON 字典，或浏览器扩展导出的 JSON 数组…"></textarea>
     <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-        <button type="button" id="btn-save-cookie">保存 Cookie</button>
-        <button type="button" class="btn-danger-soft" id="btn-clear-cookie">清空并退回匿名</button>
+        <button type="button" class="btn-with-ico" id="btn-save-cookie"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>保存 Cookie</button>
+        <button type="button" class="btn-danger-soft btn-with-ico" id="btn-clear-cookie"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>清空并退回匿名</button>
         <span class="hint" id="cookie-msg" style="margin:0;"></span>
     </div>
 </div>

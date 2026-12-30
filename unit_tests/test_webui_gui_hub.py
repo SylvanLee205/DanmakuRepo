@@ -432,6 +432,48 @@ class WebUIGuiHubTestCase(DMRTestCase):
         self.assertIn('<svg', body)
         self.assertNotIn('<table', body)
 
+    def test_webui_redundancy_cleanup(self):
+        # 1. 首页快捷控制台不再重复导航链接 /add、/settings
+        home = self.client.get('/').get_data(as_text=True)
+        bar_start = home.index('id="home-ops-bar"')
+        bar_end = home.index('</div>', bar_start)
+        bar_html = home[bar_start:bar_end]
+        self.assertNotIn('href="/add"', bar_html)
+        self.assertNotIn('href="/settings"', bar_html)
+        self.assertEqual(bar_html.count('class="quick-op-btn'), 7)
+
+        # 2. 顶栏导航不再包含 /config，但 /config 路由仍可用
+        nav_start = home.index('<div class="nav-links">')
+        nav_end = home.index('</div>', nav_start)
+        self.assertNotIn('href="/config"', home[nav_start:nav_end])
+        self.assertEqual(self.client.get('/config').status_code, 200)
+
+        # 3. 任务管理页提供新建 YAML 入口
+        manage = self.client.get('/tasks/manage').get_data(as_text=True)
+        self.assertIn('新建 YAML', manage)
+        self.assertIn('href="/config/create"', manage)
+
+        # 4. 控制台页删除独立运维工具箱卡片，改为折叠 ops-fold + 精简状态格
+        console = self.client.get('/console').get_data(as_text=True)
+        self.assertNotIn('<h2>运维工具箱</h2>', console)
+        self.assertIn('class="ops-fold"', console)
+        for dom_id in ('id="rt-pid"', 'id="rt-hb"', 'id="rt-24h"'):
+            self.assertIn(dom_id, console)
+
+        # 5. 任务队列页使用 2x2 tasks-grid 并保留全部队列容器
+        tasks = self.client.get('/tasks').get_data(as_text=True)
+        self.assertIn('class="tasks-grid"', tasks)
+        for dom_id in ('id="render-tasks"', 'id="upload-tasks"', 'id="failed-renders"', 'id="failed-tasks"'):
+            self.assertIn(dom_id, tasks)
+
+        # 6. 设置页：测试推送在吸底栏之前，重启 DMR 在吸底栏之内
+        settings = self.client.get('/settings').get_data(as_text=True)
+        sticky_pos = settings.index('class="sticky-save-bar"')
+        test_btn_pos = settings.index('id="btn-test-notify"')
+        restart_btn_pos = settings.index('id="btn-settings-restart"')
+        self.assertLess(test_btn_pos, sticky_pos)
+        self.assertGreater(restart_btn_pos, sticky_pos)
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()
