@@ -2,6 +2,7 @@ import logging
 import os
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from DMR.utils import *
 
@@ -143,10 +144,27 @@ class Downloader():
 
     def stop(self):
         self.stoped = True
-        self.recv_queue.put(PipeMessage(source='downloader', target='downloader', event='exit'))
+        if self.recv_queue is not None:
+            self.recv_queue.put(PipeMessage(source='downloader', target='downloader', event='exit'))
+        # 等待 _pipeRecvMonitor 退出，确保已经在途的 stoptask() 完整执行完
+        # （ffmpeg.stop() → segment_callback() → 改名 + 写库），不被主进程腰斩。
+        recv_th = getattr(self, '_piperecvprocess', None)
+        if recv_th is not None and recv_th.is_alive() and threading.current_thread() is not recv_th:
+            recv_th.join(timeout=30.0)
         with self._lock:
             tasknames = list(self.download_tasks.keys())
-        for taskname in tasknames:
-            self.stoptask(taskname)
+
+        def _stop_one(name):
+            try:
+                self.stoptask(name)
+            except Exception as e:                               # noqa: BLE001
+                self.logger.warning(f'停止下载任务 {name} 时出错: {e}')
+
+        if len(tasknames) > 1:
+            with ThreadPoolExecutor(max_workers=min(8, len(tasknames))) as pool:
+                list(pool.map(_stop_one, tasknames))
+        elif tasknames:
+            _stop_one(tasknames[0])
+
         self.logger.info('Downloader stoped.')
         self._pipeSend(event='info', msg='下载器已停止.')

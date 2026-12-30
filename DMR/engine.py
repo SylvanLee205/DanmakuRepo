@@ -220,8 +220,12 @@ class DMREngine():
             if remaining <= 0:
                 break
             th.join(timeout=remaining)
-        # 2) 再停止各插件
-        for name in list(self.plugin_dict.keys()):
+        # 2) 再停止各插件：优先停 downloader，确保所有录制分段先完成改名与落库
+        plugin_names = list(self.plugin_dict.keys())
+        if 'downloader' in plugin_names:
+            plugin_names.remove('downloader')
+            plugin_names.insert(0, 'downloader')
+        for name in plugin_names:
             try:
                 self.plugin_dict[name]['class'].stop()
             except Exception as e:

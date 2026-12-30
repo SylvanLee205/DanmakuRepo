@@ -436,9 +436,10 @@ class StreamDownloadTask():
         self._pipeSend(event='livesegment', msg=f'视频分段 {basename(str(newfile))} 录制完成.', target=f'replay/{self.taskname}', dtype='VideoInfo', data=video_info)
         # 登记到状态库：文件已封闭，可以安全记录
         self._record_segment(video_info)
-        new_room_info = retry_safe(self.liveapi.GetRoomInfo)
-        if new_room_info:
-            self.room_info = new_room_info
+        if not getattr(self, 'stoped', False) and getattr(self, 'loop', True):
+            new_room_info = retry_safe(self.liveapi.GetRoomInfo)
+            if new_room_info:
+                self.room_info = new_room_info
         self.segment_start_time = datetime.now()
         self.segment_id += 1
 
