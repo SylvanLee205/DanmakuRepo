@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>DanmakuRender 5</title>
+    <title>DanmakuRepo</title>
     {# 图标与 iOS「添加到主屏幕」：没有 apple-touch-icon / favicon 时，
        iOS 书签和桌面图标会显示一个黑色的首字母占位块（用户反馈的黑色 T）。 #}
     <link rel="icon" href="{{ url_for('static', filename='appicon/favicon.ico') }}" sizes="any">
@@ -23,7 +23,7 @@
         <nav>
             <div class="logo">
                 <img class="logo-icon" src="{{ url_for('static', filename='appicon/icon-64.png') }}" alt="">
-                <span>DanmakuRender 5</span>
+                <span>DanmakuRepo</span>
             </div>
             <div class="nav-links">
                 <a href="{{ url_for('index') }}" class="{{ 'active' if ep == 'index' else '' }}">概况</a>
@@ -32,6 +32,7 @@
                 <a href="{{ url_for('tasks_manage') }}" class="{{ 'active' if ep in ('tasks_manage', 'task_disable', 'task_enable', 'task_remove') else '' }}">管理</a>
                 <a href="{{ url_for('add_room') }}" class="{{ 'active' if ep == 'add_room' else '' }}">加主播</a>
                 <a href="{{ url_for('config_list') }}" class="{{ 'active' if ep in ('config_list', 'config_create', 'config_edit', 'config_delete') else '' }}">配置</a>
+                <a href="{{ url_for('settings_page') }}" class="{{ 'active' if ep == 'settings_page' else '' }}">设置</a>
                 <a href="{{ url_for('logout') }}" style="color: #ff6b6b;">退出</a>
             </div>
         </nav>

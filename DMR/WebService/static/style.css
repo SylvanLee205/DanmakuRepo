@@ -1436,3 +1436,122 @@ button.mini {
     .kpi-value { font-size: 1.18rem; }
     .live-search { width: 100%; }
 }
+
+/* ── 运维工具箱 / 全局设置 / 双模式编辑 Tab（扁平深色，零渐变） ── */
+.ops-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+.ops-output-wrap {
+    margin-top: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background-color: #0a0f19;
+    overflow: hidden;
+}
+.ops-output-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 0.86em;
+    color: var(--text-muted);
+}
+.ops-output {
+    margin: 0;
+    padding: 10px 12px;
+    max-height: 360px;
+    overflow: auto;
+    font-family: Consolas, 'Cascadia Mono', monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    color: #cbd5e1;
+}
+
+.settings-section {
+    padding: 16px 0;
+    border-top: 1px solid var(--border-color);
+}
+.settings-section h3 {
+    margin: 0 0 12px;
+    font-size: 0.98rem;
+    color: #c7d2fe;
+}
+.form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px 16px;
+}
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.88em;
+    color: var(--text-muted);
+}
+.field-wide {
+    grid-column: span 2;
+}
+.field input,
+.field select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background-color: var(--surface);
+    color: var(--text-color);
+    font-size: 14px;
+}
+.check-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background-color: var(--surface);
+    color: var(--text-color);
+    font-size: 0.9em;
+    cursor: pointer;
+}
+.check-card input[type="checkbox"] {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent-color);
+}
+.tab-bar {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 8px;
+}
+.tab-btn {
+    background-color: transparent;
+    background-image: none;
+    color: var(--text-muted);
+    border: 1px solid transparent;
+    box-shadow: none;
+    padding: 6px 14px;
+    border-radius: 8px;
+    font-size: 0.9em;
+}
+.tab-btn:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+    color: var(--text-color);
+    box-shadow: none;
+}
+.tab-btn.is-active {
+    background-color: var(--accent-soft);
+    color: #a5b4fc;
+    border-color: rgba(99, 102, 241, 0.35);
+}
+@media (max-width: 720px) {
+    .field-wide { grid-column: auto; }
+}

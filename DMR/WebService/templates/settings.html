@@ -1,0 +1,263 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="card">
+    <div class="card-head">
+        <h2>全局设置</h2>
+        <button type="button" class="btn-danger-soft" id="btn-settings-restart">重启 DMR 使设置生效</button>
+    </div>
+    <p class="hint" style="margin-top:-4px;">
+        修改会<strong>保留原注释</strong>并先自动备份到 <code>.temp/global.yml.bak-*</code>，再原子写入 <code>configs/global.yml</code>。保存后点击右上角「重启 DMR」生效。
+    </p>
+
+    <form method="post" action="{{ url_for('settings_page') }}" id="global-settings-form">
+        <div class="settings-section">
+            <h3>录制与坏流守护</h3>
+            <div class="form-grid">
+                <label class="field">
+                    <span>分段时长（分钟）</span>
+                    <input type="number" name="segment_min" min="5" max="240" value="{{ s.segment_min }}" required>
+                </label>
+                <label class="field">
+                    <span>下播合并等待（分钟）</span>
+                    <input type="number" name="stop_wait_time" min="0" max="360" value="{{ s.stop_wait_time }}" required>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="discard_bad_stream" {{ 'checked' if s.discard_bad_stream else '' }}>
+                    <span>录制期坏流守护（自动切断并二次复核）</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="segment_on_resolution_change" {{ 'checked' if s.segment_on_resolution_change else '' }}>
+                    <span>清晰度换档自动切段</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="settings-section">
+            <h3>弹幕样式与礼物</h3>
+            <div class="form-grid">
+                <label class="field">
+                    <span>弹幕字号</span>
+                    <input type="number" name="fontsize" min="12" max="72" value="{{ s.fontsize }}" required>
+                </label>
+                <label class="field">
+                    <span>弹幕占屏比例（0.05～0.8）</span>
+                    <input type="number" step="0.01" name="dmrate" min="0.05" max="0.8" value="{{ s.dmrate }}" required>
+                </label>
+                <label class="field">
+                    <span>不透明度（0.1～1.0）</span>
+                    <input type="number" step="0.01" name="opacity" min="0.1" max="1.0" value="{{ s.opacity }}" required>
+                </label>
+                <label class="field">
+                    <span>单条弹幕停留（秒）</span>
+                    <input type="number" name="dmduration" min="3" max="40" value="{{ s.dmduration }}" required>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="gift_enabled" {{ 'checked' if s.gift_enabled else '' }}>
+                    <span>启用礼物弹幕（<code>dm_type</code> 含 <code>gift</code>）</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="settings-section">
+            <h3>渲染与跳过上传规则</h3>
+            <div class="form-grid">
+                <label class="field">
+                    <span>QSV 硬编重试次数</span>
+                    <input type="number" name="hw_retry" min="0" max="5" value="{{ s.hw_retry }}" required>
+                </label>
+                <label class="field">
+                    <span>跳过上传码率阈值（kbps）</span>
+                    <input type="number" name="skip_bitrate_kbps" min="0" max="50000" value="{{ s.skip_bitrate_kbps }}" required>
+                </label>
+                <label class="field">
+                    <span>跳过上传帧率阈值（fps）</span>
+                    <input type="number" name="skip_fps" min="0" max="240" value="{{ s.skip_fps }}" required>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="source_health_check" {{ 'checked' if s.source_health_check else '' }}>
+                    <span>渲染前源视频体检（坏源自动跳过并清理）</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="skip_enabled" {{ 'checked' if s.skip_enabled else '' }}>
+                    <span>启用高质量大文件跳过上传</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="skip_landscape" {{ 'checked' if s.skip_landscape else '' }}>
+                    <span>横屏计入命中条件</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="skip_require_landscape" {{ 'checked' if s.skip_require_landscape else '' }}>
+                    <span>横屏为必选（竖屏绝不跳过上传）</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="settings-section">
+            <h3>清理、磁盘水位与维护</h3>
+            <div class="form-grid">
+                <label class="field">
+                    <span>源视频延迟清理（小时）</span>
+                    <input type="number" name="clean_delay_hours" min="1" max="720" value="{{ s.clean_delay_hours }}" required>
+                </label>
+                <label class="field">
+                    <span>磁盘告警水位（GB）</span>
+                    <input type="number" name="warn_gb" min="20" max="2000" value="{{ s.warn_gb }}" required>
+                </label>
+                <label class="field">
+                    <span>磁盘自动清理水位（GB）</span>
+                    <input type="number" name="critical_gb" min="10" max="1500" value="{{ s.critical_gb }}" required>
+                </label>
+                <label class="field">
+                    <span>磁盘紧急停录水位（GB）</span>
+                    <input type="number" name="emergency_gb" min="5" max="1000" value="{{ s.emergency_gb }}" required>
+                </label>
+                <label class="field">
+                    <span>日志保留天数</span>
+                    <input type="number" name="log_keep_days" min="1" max="365" value="{{ s.log_keep_days }}" required>
+                </label>
+                <label class="field">
+                    <span>定时体检时间（HH:MM）</span>
+                    <input type="text" name="doctor_at" pattern="([01]\d|2[0-3]):[0-5]\d" value="{{ s.doctor_at }}" required>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="disk_guard_enabled" {{ 'checked' if s.disk_guard_enabled else '' }}>
+                    <span>启用磁盘水位保护</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="doctor_enabled" {{ 'checked' if s.doctor_enabled else '' }}>
+                    <span>启用每日自动体检</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="settings-section">
+            <h3>Bark 推送通知</h3>
+            <p class="hint" style="margin-top:0;">
+                当前状态：<strong>{{ s.bark_masked }}</strong>（留空下方地址则保持原值不变）
+            </p>
+            <div class="form-grid">
+                <label class="field field-wide">
+                    <span>新 Bark 推送地址（可选，如 <code>https://api.day.app/你的Key</code>）</span>
+                    <input type="password" name="bark_url" placeholder="留空不修改" autocomplete="off">
+                </label>
+                <label class="field">
+                    <span>推送分组</span>
+                    <input type="text" name="bark_group" value="{{ s.bark_group }}">
+                </label>
+            </div>
+            <div style="margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <button type="submit">保存全局设置</button>
+                <button type="button" class="btn-secondary" id="btn-test-notify">发送测试推送</button>
+                <span class="hint" id="notify-test-msg" style="margin:0;"></span>
+            </div>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <h2>抖音弹幕小号 Cookie（独立存放，不进 git）</h2>
+    <p class="hint" style="margin-top:-6px;" id="cookie-status-text">
+        {% if s.cookie_status.count %}
+            已解析 {{ s.cookie_status.count }} 个字段 ·
+            ttwid: {{ '有' if s.cookie_status.has_ttwid else '无' }} ·
+            sessionid: {{ '有' if s.cookie_status.has_session else '无（游客态）' }} ·
+            msToken: {{ '有' if s.cookie_status.has_mstoken else '无' }}
+        {% else %}
+            当前未配置（自动使用匿名免登录模式，新开播场次实时读取）。
+        {% endif %}
+    </p>
+    <p class="hint">
+        存放位置：<code>.login_info/douyin_dm_cookies.txt</code>，仅用于弹幕 WebSocket 连接，不参与开播状态轮询。这里不回显已保存的明文。
+    </p>
+    <textarea id="cookie-input" rows="4" placeholder="粘贴小号 Cookie 字符串、JSON 字典，或浏览器扩展导出的 JSON 数组…"></textarea>
+    <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+        <button type="button" id="btn-save-cookie">保存 Cookie</button>
+        <button type="button" class="btn-danger-soft" id="btn-clear-cookie">清空并退回匿名</button>
+        <span class="hint" id="cookie-msg" style="margin:0;"></span>
+    </div>
+</div>
+
+<script>
+(function () {
+    function $(id) { return document.getElementById(id); }
+
+    $('btn-settings-restart').addEventListener('click', function () {
+        if (!window.confirm('确认优雅重启 DMR 以加载新设置？')) return;
+        fetch('/api/runtime/restart', { method: 'POST' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                alert(d.message || (d.ok ? '已触发重启' : '重启失败'));
+            })
+            .catch(function (e) { alert('请求失败：' + e); });
+    });
+
+    $('btn-test-notify').addEventListener('click', function () {
+        var msg = $('notify-test-msg');
+        msg.textContent = '发送中…';
+        fetch('/api/settings/test_notify', { method: 'POST' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                msg.textContent = d.ok ? '✅ ' + d.message : '❌ ' + d.message;
+                msg.style.color = d.ok ? '#34d399' : '#f87171';
+            })
+            .catch(function (e) {
+                msg.textContent = '❌ 请求失败：' + e;
+                msg.style.color = '#f87171';
+            });
+    });
+
+    function renderCookieStatus(st) {
+        var el = $('cookie-status-text');
+        if (!st || !st.count) {
+            el.textContent = '当前未配置（自动使用匿名免登录模式，新开播场次实时读取）。';
+            return;
+        }
+        el.textContent = '已解析 ' + st.count + ' 个字段 · ttwid: ' + (st.has_ttwid ? '有' : '无')
+            + ' · sessionid: ' + (st.has_session ? '有' : '无（游客态）')
+            + ' · msToken: ' + (st.has_mstoken ? '有' : '无');
+    }
+
+    $('btn-save-cookie').addEventListener('click', function () {
+        var msg = $('cookie-msg');
+        var text = $('cookie-input').value.trim();
+        if (!text) {
+            msg.textContent = '请先粘贴 Cookie 内容（或点「清空并退回匿名」）。';
+            msg.style.color = '#fbbf24';
+            return;
+        }
+        fetch('/api/settings/douyin_cookie', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'save', content: text })
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                msg.textContent = (d.ok ? '✅ ' : '❌ ') + d.message;
+                msg.style.color = d.ok ? '#34d399' : '#f87171';
+                if (d.status) renderCookieStatus(d.status);
+                if (d.ok) $('cookie-input').value = '';
+            })
+            .catch(function (e) { msg.textContent = '❌ 请求失败：' + e; });
+    });
+
+    $('btn-clear-cookie').addEventListener('click', function () {
+        if (!window.confirm('确认清空抖音弹幕 Cookie 并退回匿名模式？')) return;
+        var msg = $('cookie-msg');
+        fetch('/api/settings/douyin_cookie', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'clear' })
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                msg.textContent = (d.ok ? '✅ ' : '❌ ') + d.message;
+                msg.style.color = d.ok ? '#34d399' : '#f87171';
+                if (d.status) renderCookieStatus(d.status);
+                $('cookie-input').value = '';
+            })
+            .catch(function (e) { msg.textContent = '❌ 请求失败：' + e; });
+    });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,261 @@
+# -*- coding: utf-8 -*-
+"""WebUI 图形化总控台（Batch 1+2）回归测试。
+
+覆盖：
+- /add 命中已停用主播时展示旧名 + 当前抖音昵称 + 恢复启用/改新名恢复按钮
+- /tasks/enable 支持 rename_to 改名恢复（同步更新默认输出目录）与开放重定向防护
+- settings_store.patch_yaml_lines 保留注释、支持补插与非法值校验
+- /settings 表单读写与 /config/edit/global.yml 保持 403
+- /api/settings/douyin_cookie 写入/清空脱敏返回
+- /config/edit/<task> 双模式表单保存与安全改名
+- OpsRunner 白名单与 /api/ops/run + /api/runtime/stop 确认门禁
+- tools/open_webui.py build_app_launch_cmd
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import queue
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+from unit_tests.support import DMRTestCase
+
+
+def _load_open_webui():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, 'tools', 'open_webui.py')
+    spec = importlib.util.spec_from_file_location('_test_open_webui_gui', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class WebUIGuiHubTestCase(DMRTestCase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.orig_cwd = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, self.orig_cwd)
+        os.makedirs(os.path.join('configs', 'temp'), exist_ok=True)
+        os.makedirs('.login_info', exist_ok=True)
+
+        self.global_yml = os.path.join('configs', 'global.yml')
+        with open(self.global_yml, 'w', encoding='utf-8') as f:
+            f.write(
+                '# 顶部说明注释\n'
+                'download_args:\n'
+                '  live:\n'
+                '    segment: 3600  # 分段秒数\n'
+                '    stop_wait_time: 120\n'
+                '    advanced_video_args:\n'
+                '      discard_bad_stream: true\n'
+                '      segment_on_resolution_change: true\n'
+                '    fontsize: 30\n'
+                '    dmrate: 0.2\n'
+                '    opacity: 0.84\n'
+                '    dmduration: 12\n'
+                '    dm_filter:\n'
+                '      dm_type: [danmaku, gift]\n'
+                'render_args:\n'
+                '  dmrender:\n'
+                '    source_health_check: true\n'
+                '    hw_retry: 2\n'
+                '    skip_upload_rule:\n'
+                '      enabled: true\n'
+                '      skip_landscape: true\n'
+                '      skip_require_landscape: true\n'
+                '      skip_bitrate_kbps: 2500\n'
+                '      skip_fps: 40\n'
+                'clean_args_task_default:\n'
+                '  dm_video:\n'
+                '    delay: 86400  # 24 小时后悔期\n'
+                'maintenance:\n'
+                '  log_keep_days: 14\n'
+                '  disk_guard:\n'
+                '    enabled: true\n'
+                '    warn_gb: 120\n'
+                '    critical_gb: 60\n'
+                '    emergency_gb: 20\n'
+                '  doctor:\n'
+                '    enabled: true\n'
+                "    at: '05:00'\n"
+            )
+
+        from DMR.WebService.webapi import WebApi
+        self.api = WebApi((queue.Queue(), queue.Queue()), engine=None,
+                          host='127.0.0.1', port=0, force_login=False)
+        self.client = self.api.create_app().test_client()
+
+    def test_patch_yaml_lines_preserves_comments_and_inserts_notify(self):
+        from DMR.WebService.settings_store import patch_yaml_lines
+
+        with open(self.global_yml, encoding='utf-8') as f:
+            raw = f.read()
+        patched = patch_yaml_lines(raw, {
+            'download_args.live.segment': 1800,
+            'download_args.live.dm_filter.dm_type': ['danmaku'],
+            'notify.bark_group': '测试分组',
+        })
+        self.assertIn('# 顶部说明注释', patched)
+        self.assertIn('# 分段秒数', patched)
+        self.assertIn('# 24 小时后悔期', patched)
+        parsed = yaml.safe_load(patched)
+        self.assertEqual(parsed['download_args']['live']['segment'], 1800)
+        self.assertEqual(parsed['download_args']['live']['dm_filter']['dm_type'], ['danmaku'])
+        self.assertEqual(parsed['notify']['bark_group'], '测试分组')
+
+    def test_settings_page_save_and_global_edit_stays_403(self):
+        r_get = self.client.get('/settings')
+        self.assertEqual(r_get.status_code, 200)
+        self.assertIn('全局设置', r_get.get_data(as_text=True))
+
+        # 无效水位（emergency >= critical）应拒绝保存
+        r_bad = self.client.post('/settings', data={
+            'segment_min': '60', 'stop_wait_time': '120',
+            'fontsize': '30', 'dmrate': '0.2', 'opacity': '0.84', 'dmduration': '12',
+            'hw_retry': '2', 'skip_bitrate_kbps': '2500', 'skip_fps': '40',
+            'clean_delay_hours': '24', 'warn_gb': '100', 'critical_gb': '50', 'emergency_gb': '60',
+            'log_keep_days': '14', 'doctor_at': '05:00',
+        }, follow_redirects=True)
+        self.assertIn('必须满足', r_bad.get_data(as_text=True))
+
+        # 合法保存
+        r_ok = self.client.post('/settings', data={
+            'segment_min': '45', 'stop_wait_time': '90',
+            'discard_bad_stream': 'on', 'segment_on_resolution_change': 'on',
+            'fontsize': '32', 'dmrate': '0.25', 'opacity': '0.9', 'dmduration': '15',
+            'gift_enabled': 'on', 'source_health_check': 'on',
+            'hw_retry': '3', 'skip_enabled': 'on', 'skip_landscape': 'on',
+            'skip_require_landscape': 'on', 'skip_bitrate_kbps': '3000', 'skip_fps': '50',
+            'clean_delay_hours': '12', 'disk_guard_enabled': 'on',
+            'warn_gb': '150', 'critical_gb': '80', 'emergency_gb': '30',
+            'log_keep_days': '21', 'doctor_enabled': 'on', 'doctor_at': '04:30',
+            'bark_group': '我的录播',
+        }, follow_redirects=True)
+        self.assertIn('已保存', r_ok.get_data(as_text=True))
+        saved = yaml.safe_load(open(self.global_yml, encoding='utf-8'))
+        self.assertEqual(saved['download_args']['live']['segment'], 2700)
+        self.assertEqual(saved['clean_args_task_default']['dm_video']['delay'], 43200)
+        self.assertEqual(saved['notify']['bark_group'], '我的录播')
+
+        # 源码编辑路由仍禁止直接改 global.yml（保持 403）
+        r_403 = self.client.post('/config/edit/global.yml', data={
+            'action': 'save', 'new_filename': 'global.yml', 'content': 'a: 1',
+        })
+        self.assertEqual(r_403.status_code, 403)
+
+    def test_douyin_cookie_api_save_and_clear_without_echoing_secret(self):
+        with mock.patch('DMR.WebService.webapi.ROOT', self.tmp.name):
+            r1 = self.client.post('/api/settings/douyin_cookie', json={
+                'action': 'save',
+                'content': 'ttwid=demo_t_val; sessionid=demo_s_val',
+            })
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.get_json()
+            self.assertTrue(d1['ok'])
+            self.assertEqual(d1['status']['count'], 2)
+            self.assertTrue(d1['status']['has_session'])
+            self.assertNotIn('demo_s_val', r1.get_data(as_text=True))
+
+            r2 = self.client.post('/api/settings/douyin_cookie', json={'action': 'clear'})
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r2.get_json()['status']['count'], 0)
+
+    def test_add_room_disabled_shows_restore_and_enable_renames(self):
+        rid = '123456789012'
+        old_fp = os.path.join('configs', 'temp', 'DMR-旧手写名.yml')
+        with open(old_fp, 'w', encoding='utf-8') as f:
+            f.write(
+                f"download_args:\n  url: 'https://live.douyin.com/{rid}'\n"
+                "  output_dir: './直播回放/原视频/旧手写名'\n"
+            )
+
+        with mock.patch('tools.add_room.fetch_name', return_value='最新昵称'):
+            r = self.client.post('/add', data={'action': 'preview', 'text': rid})
+        body = r.get_data(as_text=True)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('已存在（已停用）', body)
+        self.assertIn('恢复启用', body)
+        self.assertIn('改用新名恢复', body)
+        self.assertIn('最新昵称', body)
+
+        # 改用新名恢复，并验证开放重定向 //evil.com 被拦截回退 /tasks/manage
+        r_en = self.client.post('/tasks/enable/DMR-旧手写名.yml', data={
+            'rename_to': '最新昵称',
+            'next': '//evil.example.com/phish',
+        })
+        self.assertEqual(r_en.status_code, 302)
+        self.assertTrue(r_en.headers['Location'].endswith('/tasks/manage'))
+        self.assertFalse(os.path.exists(old_fp))
+        new_fp = os.path.join('configs', 'DMR-最新昵称.yml')
+        self.assertTrue(os.path.exists(new_fp))
+        self.assertIn('./直播回放/原视频/最新昵称', open(new_fp, encoding='utf-8').read())
+
+    def test_task_config_form_edit_and_rename(self):
+        fp = os.path.join('configs', 'DMR-甲主播.yml')
+        with open(fp, 'w', encoding='utf-8') as f:
+            f.write(
+                '# 自定义头注释\n'
+                'common_event_args:\n'
+                '  auto_render: true\n'
+                '  auto_upload: true\n'
+                '  auto_clean: true\n'
+                'download_args:\n'
+                '  url: https://live.douyin.com/123456789012\n'
+                '  output_dir: ./直播回放/原视频/甲主播\n'
+            )
+
+        r_get = self.client.get('/config/edit/DMR-甲主播.yml')
+        self.assertEqual(r_get.status_code, 200)
+        self.assertIn('可视化表单', r_get.get_data(as_text=True))
+
+        r_post = self.client.post('/config/edit/DMR-甲主播.yml', data={
+            'edit_mode': 'form',
+            'action': 'save',
+            'new_filename': 'DMR-甲主播.yml',
+            'url': 'https://live.douyin.com/123456789012',
+            'output_dir': './直播回放/原视频/甲主播',
+            'auto_render': 'on',
+            'auto_upload': 'off',
+            'auto_clean': 'inherit',
+            'danmaku': 'on',
+            'segment': '1800',
+            'stop_wait_time': '60',
+        })
+        self.assertEqual(r_post.status_code, 302)
+        saved_txt = open(fp, encoding='utf-8').read()
+        self.assertIn('# 自定义头注释', saved_txt)
+        parsed = yaml.safe_load(saved_txt)
+        self.assertEqual(parsed['common_event_args']['auto_upload'], False)
+        self.assertNotIn('auto_clean', parsed['common_event_args'])
+        self.assertEqual(parsed['download_args']['segment'], 1800)
+        self.assertEqual(parsed['download_args']['stop_wait_time'], 60)
+
+    def test_ops_runner_whitelist_and_stop_confirm_gate(self):
+        r_bad = self.client.post('/api/ops/run', json={'tool': 'rm_rf'})
+        self.assertEqual(r_bad.status_code, 400)
+        self.assertFalse(r_bad.get_json()['ok'])
+
+        r_stop_noconf = self.client.post('/api/runtime/stop', json={})
+        self.assertEqual(r_stop_noconf.status_code, 400)
+
+        with mock.patch.object(self.api, 'trigger_stop', return_value={'ok': True, 'message': 'stopped'}) as m_stop:
+            r_stop_ok = self.client.post('/api/runtime/stop', json={'confirm': 'yes'})
+        self.assertEqual(r_stop_ok.status_code, 200)
+        m_stop.assert_called_once()
+
+    def test_open_webui_app_launch_cmd(self):
+        ow = _load_open_webui()
+        cmd = ow.build_app_launch_cmd('http://127.0.0.1:5000/', browser_exe=r'C:\Edge\msedge.exe')
+        self.assertEqual(cmd, [r'C:\Edge\msedge.exe', '--app=http://127.0.0.1:5000/', '--window-size=1280,820'])
+        self.assertIsNone(ow.build_app_launch_cmd('http://127.0.0.1:5000/', browser_exe=''))
+
+
+if __name__ == '__main__':                                    # pragma: no cover
+    unittest.main()

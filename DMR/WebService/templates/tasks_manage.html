@@ -27,7 +27,7 @@
        全列出来会让真正在跑的任务被埋掉一千多屏。 #}
     {% if rows|length > 8 %}
     <div class="toolbar">
-        <input type="search" id="task-filter" placeholder="搜索主播名 / 房间号…"
+        <input type="search" id="task-filter" placeholder="搜索主播名 / 房间号 / 粘贴链接…"
                class="filter-box" autocomplete="off">
         {% if disabled %}
         <label class="check-inline">
@@ -57,7 +57,7 @@
 
         {% for r in rows %}
         <div class="row row-3 {{ 'is-off' if r.disabled else 'is-on' }}"
-             data-search="{{ (r.taskname ~ ' ' ~ r.rid)|lower }}"
+             data-search="{{ (r.taskname ~ ' ' ~ r.rid ~ ' ' ~ r.url ~ ' ' ~ r.filename)|lower }}"
              data-disabled="{{ 1 if r.disabled else 0 }}">
             <span class="c-name">
                 <span class="task-tag {{ 'is-off' if r.disabled else 'is-on' }}" title="{{ '配置已停用' if r.disabled else '配置已启用（不代表正在直播）' }}"><span class="state-dot"></span>{{ '已停用' if r.disabled else '已启用' }}</span>
@@ -161,9 +161,17 @@ document.addEventListener('click', function (ev) {
     var rows = document.querySelectorAll('.row[data-search]');
     if (!box && !hide) return;
 
+    function extractQuery(raw) {
+        var q = (raw || '').trim().toLowerCase();
+        var m = q.match(/live\.douyin\.com\/(\d{6,})/);
+        if (m) return m[1];
+        return q;
+    }
+
     function apply() {
-        var q = box ? box.value.trim().toLowerCase() : '';
-        var skipDisabled = hide ? hide.checked : false;
+        var q = box ? extractQuery(box.value) : '';
+        // 输入搜索词时自动跨「启用中 + 已停用」检索，防止忘了主播躺在停用里
+        var skipDisabled = (!q && hide) ? hide.checked : false;
         var shown = 0;
         rows.forEach(function (el) {
             var hit = (!q || el.dataset.search.indexOf(q) !== -1) &&

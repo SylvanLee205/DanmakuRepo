@@ -660,6 +660,85 @@ class WebApi:
         def runtime_restart_api():
             return self.trigger_restart()
 
+        @app.route('/api/runtime/stop', methods=['POST'])
+        @self.login_required
+        def runtime_stop_api():
+            payload = request.get_json(silent=True) or request.form or {}
+            if str(payload.get('confirm') or '') != 'yes':
+                return {'ok': False, 'message': '停止服务需要二次确认。'}, 400
+            return self.trigger_stop()
+
+        @app.route('/api/ops/run', methods=['POST'])
+        @self.login_required
+        def ops_run_api():
+            from .ops_runner import get_ops_runner
+            payload = request.get_json(silent=True) or {}
+            tool = str(payload.get('tool') or '').strip()
+            res = get_ops_runner().start(tool)
+            return res, (200 if res.get('ok') else 400)
+
+        @app.route('/api/ops/job/<job_id>')
+        @self.login_required
+        def ops_job_api(job_id):
+            from .ops_runner import get_ops_runner
+            job = get_ops_runner().get(str(job_id))
+            if job is None:
+                return {'ok': False, 'message': '任务不存在或已过期'}, 404
+            return {'ok': True, **job}
+
+        @app.route('/settings', methods=['GET', 'POST'])
+        @self.login_required
+        def settings_page():
+            from .settings_store import read_global_settings, save_global_settings
+            global_path = os.path.join(TASK_DIR, 'global.yml')
+            cookie_path = os.path.join(ROOT, '.login_info', 'douyin_dm_cookies.txt')
+            if request.method == 'POST':
+                try:
+                    save_global_settings(global_path, request.form)
+                    flash('全局设置已保存（已自动备份并保留原注释）。点击右上角「重启 DMR」使设置生效。', 'success')
+                except ValueError as e:
+                    flash(str(e), 'error')
+                except Exception as e:
+                    self.logger.warning(f'保存全局设置失败: {e}')
+                    flash(f'保存失败：{e}', 'error')
+                return redirect(url_for('settings_page'))
+            s = read_global_settings(global_path, cookie_path)
+            return render_template('settings.html', s=s)
+
+        @app.route('/api/settings/test_notify', methods=['POST'])
+        @self.login_required
+        def settings_test_notify_api():
+            try:
+                from DMR import notify as _notify
+                ok = _notify.send(
+                    '🔔 DMR 测试推送',
+                    [
+                        '这是一条来自 DanmakuRepo WebUI 的测试通知。',
+                        f'时间：{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}',
+                    ],
+                )
+                if ok:
+                    return {'ok': True, 'message': '测试推送已发送，请检查手机 Bark / 通知。'}
+                return {'ok': False, 'message': f'发送失败：{_notify.last_error or "未知原因"}'}
+            except Exception as e:
+                return {'ok': False, 'message': f'异常：{e}'}, 500
+
+        @app.route('/api/settings/douyin_cookie', methods=['POST'])
+        @self.login_required
+        def settings_douyin_cookie_api():
+            from .settings_store import save_douyin_cookie_file
+            cookie_path = os.path.join(ROOT, '.login_info', 'douyin_dm_cookies.txt')
+            payload = request.get_json(silent=True) or {}
+            action = str(payload.get('action') or 'save')
+            if action == 'clear':
+                st = save_douyin_cookie_file(cookie_path, '', clear=True)
+                return {'ok': True, 'message': '已清空 Cookie，新开播场次将自动使用匿名模式。', 'status': st}
+            content = str(payload.get('content') or '')
+            st = save_douyin_cookie_file(cookie_path, content, clear=False)
+            if st.get('count', 0) == 0:
+                return {'ok': False, 'message': '未解析出有效 Cookie 字段，已保存为空（匿名模式）。', 'status': st}
+            return {'ok': True, 'message': f'已保存（解析出 {st["count"]} 个字段），新开播场次自动生效。', 'status': st}
+
         @app.route('/api/check_config', methods=['POST'])
         @self.login_required
         def check_config_api():
@@ -756,6 +835,12 @@ class WebApi:
                         item['existing_file'] = fn
                         item['disabled'] = (d == DISABLED_DIR)
                         item['name'] = _taskname_of(fn)
+                        if item['disabled']:
+                            try:
+                                latest = fetch_name(rid) or ''
+                                item['latest_name'] = latest
+                            except Exception:
+                                item['latest_name'] = ''
                         previews.append(item)
                         continue
 
@@ -898,21 +983,24 @@ class WebApi:
         @app.route('/tasks/enable/<filename>', methods=['POST'])
         @self.login_required
         def task_enable(filename):
+            next_url = str(request.form.get('next') or '').strip()
+            safe_next = next_url if (next_url.startswith('/') and not next_url.startswith('//')) else ''
+
+            def _back():
+                return redirect(safe_next or url_for('tasks_manage'))
+
             fn = safe_config_name(filename)
             if fn is None:
                 flash('非法的配置文件名。', 'error')
-                return redirect(url_for('tasks_manage'))
+                return _back()
             src = os.path.join(DISABLED_DIR, fn)
             if not os.path.exists(src):
                 flash(f'configs/temp/{fn} 不存在。', 'error')
-                return redirect(url_for('tasks_manage'))
+                return _back()
 
             # 恢复时把「停用撞名」打上的 -YYYYmmddHHMMSS 后缀去掉，
             # 否则 DMR 会当成一个新任务（任务名 = 文件名去前缀），
             # 之前记的录制进度/待上传队列全对不上（logs/dmr_state.db 按任务名索引）。
-            #
-            # 注意要在**去掉 .yml 之后**再匹配，否则 ``$`` 永远对不上
-            # （文件名以 ``.yml`` 结尾，不是以那 14 位数字结尾）。
             target_fn = fn
             ext = '.yml' if fn.lower().endswith('.yml') else ''
             stem = fn[:len(fn) - len(ext)] if ext else fn
@@ -922,25 +1010,53 @@ class WebApi:
                 if safe_config_name(restored):
                     target_fn = restored
 
+            old_taskname = _taskname_of(target_fn)
+            rename_to = str(request.form.get('rename_to') or '').strip()
+            renamed_to_new = False
+            new_taskname = old_taskname
+            if rename_to:
+                try:
+                    from tools.add_room import sanitize as _sanitize_name
+                    cleaned = _sanitize_name(rename_to)
+                except Exception:
+                    cleaned = replace_invalid_chars(rename_to).strip('. ')[:40]
+                if cleaned:
+                    cand = safe_config_name(f'DMR-{cleaned}.yml')
+                    if cand:
+                        target_fn = cand
+                        new_taskname = _taskname_of(cand)
+                        renamed_to_new = (new_taskname != old_taskname)
+
             dst = os.path.join(TASK_DIR, target_fn)
             if os.path.exists(dst):
                 if target_fn != fn:
                     flash(
                         f'configs/{target_fn} 已存在（同一主播的另一个副本），'
-                        f'无法按原名恢复。请先决定保留哪一份。', 'error')
+                        f'无法按目标名恢复。请先决定保留哪一份。', 'error')
                 else:
                     flash(f'configs/{fn} 已存在，请先处理同名文件。', 'error')
-                return redirect(url_for('tasks_manage'))
+                return _back()
             try:
-                os.replace(src, dst)
-                if target_fn != fn:
-                    flash(f'已启用 {fn}，并恢复成原名 {target_fn}。'
-                          f'DMR 会在下个检查周期自动加载。', 'success')
+                if renamed_to_new:
+                    with open(src, 'r', encoding='utf-8') as f:
+                        body = f.read()
+                    body_updated = body.replace(
+                        f'./直播回放/原视频/{old_taskname}',
+                        f'./直播回放/原视频/{new_taskname}',
+                    )
+                    _atomic_write_text(dst, body_updated)
+                    os.remove(src)
+                    flash(f'已恢复启用 {fn}，并改用新名 {target_fn}。DMR 会在下个检查周期自动加载。', 'success')
                 else:
-                    flash(f'已启用 {fn}。DMR 会在下个检查周期自动加载。', 'success')
+                    os.replace(src, dst)
+                    if target_fn != fn:
+                        flash(f'已启用 {fn}，并恢复成原名 {target_fn}。'
+                              f'DMR 会在下个检查周期自动加载。', 'success')
+                    else:
+                        flash(f'已启用 {fn}。DMR 会在下个检查周期自动加载。', 'success')
             except Exception as e:
                 flash(f'启用失败：{e}', 'error')
-            return redirect(url_for('tasks_manage'))
+            return _back()
 
         @app.route('/tasks/remove/<filename>', methods=['POST'])
         @self.login_required
@@ -1021,11 +1137,32 @@ class WebApi:
                         return redirect(url_for('config_list'))
 
             if request.method == 'POST':
-                content = request.form.get('content', '')
-                # Normalize line endings to avoid triple spacing (CRLF -> LF)
-                content = content.replace('\r\n', '\n')
                 action = request.form.get('action', '')
+                edit_mode = request.form.get('edit_mode', 'yaml')
                 new_filename = request.form.get('new_filename', filename)
+
+                if edit_mode == 'form' and filename:
+                    from .settings_store import apply_task_form, extract_task_form
+                    try:
+                        with open(filepath, 'r', encoding='utf-8') as f:
+                            existing_text = f.read()
+                    except OSError as e:
+                        flash(f'读取 {filename} 失败：{e}', 'error')
+                        return redirect(url_for('config_list'))
+                    try:
+                        content = apply_task_form(existing_text, request.form)
+                    except ValueError as e:
+                        flash(str(e), 'error')
+                        return render_template(
+                            'config_edit.html', filename=filename,
+                            content=existing_text, check_result=None,
+                            disabled=in_disabled_dir,
+                            task_form=extract_task_form(existing_text),
+                        )
+                else:
+                    content = request.form.get('content', '')
+                    # Normalize line endings to avoid triple spacing (CRLF -> LF)
+                    content = content.replace('\r\n', '\n')
 
                 # 表单里的新文件名同样来自用户输入，必须过一遍白名单
                 new_filename = safe_config_name(new_filename)
@@ -1089,9 +1226,14 @@ class WebApi:
                     else:
                         flash('Invalid YAML format. Please fix errors before saving.', 'error')
 
+            task_form = None
+            if filename and not filename.startswith('example-') and filename.lower() != 'global.yml':
+                from .settings_store import extract_task_form
+                task_form = extract_task_form(content)
             return render_template('config_edit.html', filename=filename,
                                    content=content, check_result=check_result,
-                                   disabled=in_disabled_dir)
+                                   disabled=in_disabled_dir,
+                                   task_form=task_form)
 
         @app.route('/config/delete/<filename>', methods=['POST'])
         @self.login_required
@@ -1413,6 +1555,31 @@ class WebApi:
         return {'ok': True,
                 'message': '已触发优雅重启：正在录制的分段会收尾切段，'
                            '约 10~60 秒后本页自动恢复。'}
+
+    def trigger_stop(self) -> dict:
+        """从 WebUI 触发优雅停止：脱离进程拉起 ``tools/stop_dmr.py``。"""
+        script = os.path.join(ROOT, 'tools', 'stop_dmr.py')
+        if not os.path.exists(script):
+            return {'ok': False, 'message': '找不到 tools/stop_dmr.py，无法停止。'}
+        try:
+            os.makedirs('logs', exist_ok=True)
+        except OSError:
+            pass
+        flags = 0
+        if os.name == 'nt':
+            flags = (getattr(subprocess, 'DETACHED_PROCESS', 0)
+                     | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+        try:
+            with open(os.path.join('logs', 'webui_stop.log'), 'ab') as out:
+                subprocess.Popen(
+                    [sys.executable, script],
+                    cwd=ROOT, stdin=subprocess.DEVNULL, stdout=out,
+                    stderr=subprocess.STDOUT, creationflags=flags, close_fds=True)
+        except Exception as e:                                # noqa: BLE001
+            self.logger.error(f'WebUI 触发停止失败：{type(e).__name__}: {e}')
+            return {'ok': False, 'message': f'触发停止失败：{e}'}
+        self.logger.info('WebUI 收到停止请求，已拉起 tools/stop_dmr.py。')
+        return {'ok': True, 'message': '已触发优雅停止，录制分段会尽量收尾改名后退出。'}
 
     def get_tasks_data(self):
         from contextlib import nullcontext

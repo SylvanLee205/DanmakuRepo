@@ -17,7 +17,10 @@
         <h2>运行状态
             <span class="run-badge run-badge-wait" id="run-badge"><i class="dot"></i><span id="run-text">检测中…</span></span>
         </h2>
-        <button type="button" class="btn-danger-soft" id="btn-restart">重启 DMR</button>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn-danger-soft" id="btn-restart">重启 DMR</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-stop">停止 DMR</button>
+        </div>
     </div>
     <div class="rt-grid">
         <div class="rt-item"><span class="rt-k">进程 PID</span><span class="rt-v" id="rt-pid">—</span></div>
@@ -40,6 +43,27 @@
         <div class="rt-item"><span class="rt-k">WAL / 待清理</span><span class="rt-v" id="rt-db">—</span></div>
     </div>
     <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
+</div>
+
+<div class="card">
+    <div class="card-head">
+        <h2>运维工具箱</h2>
+        <span class="hint" id="ops-status" style="margin:0;">把原桌面脚本收拢到这里，点按钮直接看结果</span>
+    </div>
+    <div class="ops-bar" id="ops-bar">
+        <button type="button" class="btn-secondary btn-sm" data-ops="doctor">一键体检</button>
+        <button type="button" class="btn-secondary btn-sm" data-ops="post_boot">重启后检查</button>
+        <button type="button" class="btn-secondary btn-sm" data-ops="check_cookie">Cookie 自检</button>
+        <button type="button" class="btn-secondary btn-sm" data-ops="push_preview">推送预览</button>
+        <button type="button" class="btn-sm" data-ops="push_apply">推送双仓</button>
+    </div>
+    <div id="ops-output-wrap" class="ops-output-wrap" style="display:none;">
+        <div class="ops-output-head">
+            <span id="ops-output-title">输出</span>
+            <button type="button" class="btn-secondary btn-sm" id="ops-close">收起</button>
+        </div>
+        <pre id="ops-output" class="ops-output"></pre>
+    </div>
 </div>
 
 <div class="card">
@@ -422,6 +446,95 @@
             })
             .catch(function (e) { setHint('请求失败：' + e, 'err'); });
     });
+
+    var btnStop = $('btn-stop');
+    if (btnStop) {
+        btnStop.addEventListener('click', function () {
+            var ok = window.confirm(
+                '确定要停止 DMR 吗？\n\n' +
+                '· 停止后后台录制和本 WebUI 都会关闭\n' +
+                '· 正在录制的分段会尽量优雅收尾改名\n' +
+                '· 下次双击桌面「DanmakuRepo」图标会自动重新拉起');
+            if (!ok) return;
+            fetch('/api/runtime/stop', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ confirm: 'yes' })
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    setHint(d.message || (d.ok ? '已发送停止请求' : '停止失败'), d.ok ? 'warn' : 'err');
+                })
+                .catch(function (e) { setHint('请求失败：' + e, 'err'); });
+        });
+    }
+
+    var opsPollTimer = null;
+    function pollOpsJob(jobId, label) {
+        if (opsPollTimer) { clearTimeout(opsPollTimer); opsPollTimer = null; }
+        fetch('/api/ops/job/' + encodeURIComponent(jobId), { cache: 'no-store' })
+            .then(function (r) { return r.json(); })
+            .then(function (j) {
+                if (!j || !j.ok) {
+                    $('ops-output-title').textContent = label + ' · 获取状态失败';
+                    return;
+                }
+                var outEl = $('ops-output');
+                outEl.textContent = j.output || '（等待输出…）';
+                outEl.scrollTop = outEl.scrollHeight;
+                if (j.status === 'running') {
+                    $('ops-output-title').textContent = label + ' · 运行中…';
+                    opsPollTimer = setTimeout(function () { pollOpsJob(jobId, label); }, 800);
+                } else {
+                    var tag = j.status === 'done' ? '✅ 完成' : '❌ 失败 (exit ' + j.exit_code + ')';
+                    $('ops-output-title').textContent = label + ' · ' + tag + (j.truncated ? '（输出已截断）' : '');
+                }
+            })
+            .catch(function (e) {
+                $('ops-output-title').textContent = label + ' · 轮询出错: ' + e;
+            });
+    }
+
+    var opsBar = $('ops-bar');
+    if (opsBar) {
+        opsBar.addEventListener('click', function (ev) {
+            var btn = ev.target.closest('[data-ops]');
+            if (!btn) return;
+            var tool = btn.getAttribute('data-ops');
+            var label = btn.textContent.trim();
+            if (tool === 'push_apply' && !window.confirm('确认把当前本地 main 提交推送到 GitHub 公开与私有仓库？（会自动执行敏感扫描）')) {
+                return;
+            }
+            $('ops-output-wrap').style.display = 'block';
+            $('ops-output-title').textContent = label + ' · 启动中…';
+            $('ops-output').textContent = '';
+            fetch('/api/ops/run', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tool: tool })
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d.ok) {
+                        $('ops-output-title').textContent = label + ' · 未启动';
+                        $('ops-output').textContent = d.message || '执行失败';
+                        return;
+                    }
+                    pollOpsJob(d.job_id, d.label || label);
+                })
+                .catch(function (e) {
+                    $('ops-output-title').textContent = label + ' · 请求失败';
+                    $('ops-output').textContent = String(e);
+                });
+        });
+    }
+    var opsClose = $('ops-close');
+    if (opsClose) {
+        opsClose.addEventListener('click', function () {
+            if (opsPollTimer) { clearTimeout(opsPollTimer); opsPollTimer = null; }
+            $('ops-output-wrap').style.display = 'none';
+        });
+    }
 
     document.addEventListener('visibilitychange', function () {
         if (document.hidden) { stopStream(); setStreamBadge('paused'); }

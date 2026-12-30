@@ -15,68 +15,152 @@
         这是一个示例文件，不支持保存修改。
     </div>
     {% endif %}
-    <form method="post">
-        {% if not filename %}
-        <div style="margin-bottom: 20px;">
-            <label style="display: block; margin-bottom: 8px;">配置文件名称 (例如: my_task.yml 或 DMR-mytask.yml)</label>
-            <input type="text" name="new_filename" placeholder="DMR-taskname.yml" required>
-        </div>
-        {% endif %}
-        
-        <div style="margin-bottom: 20px;">
-            <label style="display: block; margin-bottom: 8px;">配置内容 (YAML)</label>
-            <textarea name="content" rows="20" style="font-family: 'Consolas', monospace;">{{ content }}</textarea>
-        </div>
 
-        <div style="display: flex; gap: 10px;">
-            {% if not filename or not filename.startswith('example-') %}
-            <button type="submit" name="action" value="save">保存</button>
+    {% set show_form_tabs = filename and not filename.startswith('example-') and task_form %}
+    {% if show_form_tabs %}
+    <div class="tab-bar" id="edit-tab-bar">
+        <button type="button" class="tab-btn is-active" data-tab="form">可视化表单</button>
+        <button type="button" class="tab-btn" data-tab="yaml">YAML 源码</button>
+    </div>
+
+    <div id="pane-form">
+        <form method="post">
+            <input type="hidden" name="edit_mode" value="form">
+            <div class="form-grid">
+                <label class="field">
+                    <span>主播 / 配置文件名</span>
+                    <input type="text" name="new_filename" value="{{ filename }}" required>
+                </label>
+                <label class="field field-wide">
+                    <span>直播间地址（URL）</span>
+                    <input type="text" name="url" value="{{ task_form.url }}" placeholder="https://live.douyin.com/..." required>
+                </label>
+                <label class="field field-wide">
+                    <span>原视频输出目录（留空保持默认）</span>
+                    <input type="text" name="output_dir" value="{{ task_form.output_dir }}" placeholder="./直播回放/原视频/主播名">
+                </label>
+                <label class="field">
+                    <span>自动渲染</span>
+                    <select name="auto_render">
+                        <option value="inherit" {{ 'selected' if task_form.auto_render == 'inherit' else '' }}>跟随全局</option>
+                        <option value="on" {{ 'selected' if task_form.auto_render == 'on' else '' }}>开启</option>
+                        <option value="off" {{ 'selected' if task_form.auto_render == 'off' else '' }}>关闭</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>自动上传</span>
+                    <select name="auto_upload">
+                        <option value="inherit" {{ 'selected' if task_form.auto_upload == 'inherit' else '' }}>跟随全局</option>
+                        <option value="on" {{ 'selected' if task_form.auto_upload == 'on' else '' }}>开启</option>
+                        <option value="off" {{ 'selected' if task_form.auto_upload == 'off' else '' }}>关闭</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>自动清理</span>
+                    <select name="auto_clean">
+                        <option value="inherit" {{ 'selected' if task_form.auto_clean == 'inherit' else '' }}>跟随全局</option>
+                        <option value="on" {{ 'selected' if task_form.auto_clean == 'on' else '' }}>开启</option>
+                        <option value="off" {{ 'selected' if task_form.auto_clean == 'off' else '' }}>关闭</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>录制弹幕</span>
+                    <select name="danmaku">
+                        <option value="inherit" {{ 'selected' if task_form.danmaku == 'inherit' else '' }}>跟随全局</option>
+                        <option value="on" {{ 'selected' if task_form.danmaku == 'on' else '' }}>开启</option>
+                        <option value="off" {{ 'selected' if task_form.danmaku == 'off' else '' }}>关闭</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>覆盖分段时长（秒，留空跟随全局）</span>
+                    <input type="number" name="segment" min="60" max="14400" value="{{ task_form.segment }}" placeholder="留空跟随全局">
+                </label>
+                <label class="field">
+                    <span>覆盖下播等待（分钟，留空跟随全局）</span>
+                    <input type="number" name="stop_wait_time" min="0" max="360" value="{{ task_form.stop_wait_time }}" placeholder="留空跟随全局">
+                </label>
+            </div>
+            <p class="hint">启用中的任务保存后约 10 秒内自动热加载生效，无需重启 DMR。</p>
+            <div style="display:flex; gap:10px; margin-top:12px;">
+                <button type="submit" name="action" value="save">保存表单</button>
+                <a href="{{ url_for('tasks_manage') }}"><button type="button" class="btn-secondary">返回管理</button></a>
+            </div>
+        </form>
+    </div>
+    {% endif %}
+
+    <div id="pane-yaml" {% if show_form_tabs %}style="display:none;"{% endif %}>
+        <form method="post">
+            {% if not filename %}
+            <div style="margin-bottom: 20px;">
+                <label style="display: block; margin-bottom: 8px;">配置文件名称 (例如: my_task.yml 或 DMR-mytask.yml)</label>
+                <input type="text" name="new_filename" placeholder="DMR-taskname.yml" required>
+            </div>
             {% endif %}
-            <button type="button" class="btn-secondary" onclick="checkConfig()">检查格式</button>
-            <a href="{{ url_for('config_list') }}"><button type="button" class="btn-secondary">取消</button></a>
+
+            <div style="margin-bottom: 20px;">
+                <label style="display: block; margin-bottom: 8px;">配置内容 (YAML)</label>
+                <textarea name="content" rows="20" style="font-family: 'Consolas', monospace;">{{ content }}</textarea>
+            </div>
+
+            <div style="display: flex; gap: 10px;">
+                {% if not filename or not filename.startswith('example-') %}
+                <button type="submit" name="action" value="save">保存</button>
+                {% endif %}
+                <button type="button" class="btn-secondary" id="btn-check-yaml">检查格式</button>
+                <a href="{{ url_for('config_list') }}"><button type="button" class="btn-secondary">取消</button></a>
+            </div>
+        </form>
+
+        <div id="check-result-container" style="display: none; margin-top: 20px; padding: 12px; background-color: var(--surface); border: 1px solid var(--border-color); border-radius: 10px;">
+            <h3>检查结果:</h3>
+            <pre id="check-result-content"></pre>
         </div>
-    </form>
-    
-    <div id="check-result-container" style="display: none; margin-top: 20px; padding: 12px; background-color: var(--surface); border: 1px solid var(--border-color); border-radius: 10px;">
-        <h3>检查结果:</h3>
-        <pre id="check-result-content"></pre>
     </div>
 
     <script>
-        function checkConfig() {
-            const content = document.querySelector('textarea[name="content"]').value;
-            const resultContainer = document.getElementById('check-result-container');
-            const resultContent = document.getElementById('check-result-content');
-            
-            resultContainer.style.display = 'none';
-            
-            fetch('/api/check_config', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({content: content}),
-            })
-            .then(response => response.json())
-            .then(data => {
-                resultContainer.style.display = 'block';
-                if (data.valid) {
-                    resultContent.textContent = data.message;
-                    resultContainer.style.backgroundColor = 'rgba(0, 255, 0, 0.1)';
-                    resultContainer.style.border = '1px solid #4caf50';
-                } else {
-                    resultContent.textContent = data.message;
-                    resultContainer.style.backgroundColor = 'rgba(255, 0, 0, 0.1)';
-                    resultContainer.style.border = '1px solid #f44336';
-                }
-            })
-            .catch((error) => {
-                console.error('Error:', error);
-                resultContainer.style.display = 'block';
-                resultContent.textContent = '检查请求失败: ' + error;
-                resultContainer.style.backgroundColor = 'rgba(255, 0, 0, 0.1)';
-            });
-        }
+        (function () {
+            var tabBar = document.getElementById('edit-tab-bar');
+            if (tabBar) {
+                tabBar.addEventListener('click', function (ev) {
+                    var btn = ev.target.closest('.tab-btn');
+                    if (!btn) return;
+                    var tab = btn.getAttribute('data-tab');
+                    tabBar.querySelectorAll('.tab-btn').forEach(function (b) {
+                        b.classList.toggle('is-active', b === btn);
+                    });
+                    document.getElementById('pane-form').style.display = (tab === 'form') ? 'block' : 'none';
+                    document.getElementById('pane-yaml').style.display = (tab === 'yaml') ? 'block' : 'none';
+                });
+            }
+
+            var btnCheck = document.getElementById('btn-check-yaml');
+            if (btnCheck) {
+                btnCheck.addEventListener('click', function () {
+                    var content = document.querySelector('#pane-yaml textarea[name="content"]').value;
+                    var resultContainer = document.getElementById('check-result-container');
+                    var resultContent = document.getElementById('check-result-content');
+                    resultContainer.style.display = 'none';
+                    fetch('/api/check_config', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ content: content })
+                    })
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                        resultContainer.style.display = 'block';
+                        resultContent.textContent = data.message;
+                        resultContainer.style.backgroundColor = data.valid ? 'rgba(0, 255, 0, 0.1)' : 'rgba(255, 0, 0, 0.1)';
+                        resultContainer.style.border = data.valid ? '1px solid #4caf50' : '1px solid #f44336';
+                    })
+                    .catch(function (error) {
+                        resultContainer.style.display = 'block';
+                        resultContent.textContent = '检查请求失败: ' + error;
+                        resultContainer.style.backgroundColor = 'rgba(255, 0, 0, 0.1)';
+                    });
+                });
+            }
+        })();
     </script>
 </div>
 {% endblock %}

@@ -60,7 +60,27 @@ https://v.douyin.com/xxxxxx/">{{ raw }}</textarea>
                         </span>
                         <div style="font-size:0.8em; color:#888; margin-top:4px;">
                             {{ p.existing_file }}
+                            {% if p.disabled and p.latest_name and p.latest_name != p.name %}
+                                <div style="color:#93c5fd; margin-top:2px;">
+                                    当前抖音昵称：<strong>{{ p.latest_name }}</strong>（旧档案名：{{ p.name }}）
+                                </div>
+                            {% endif %}
                         </div>
+                        {% if p.disabled %}
+                        <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+                            <form method="post" action="{{ url_for('task_enable', filename=p.existing_file) }}" style="display:inline;">
+                                <input type="hidden" name="next" value="/add">
+                                <button type="submit" class="mini">恢复启用</button>
+                            </form>
+                            {% if p.latest_name and p.latest_name != p.name %}
+                            <form method="post" action="{{ url_for('task_enable', filename=p.existing_file) }}" style="display:inline;">
+                                <input type="hidden" name="next" value="/add">
+                                <input type="hidden" name="rename_to" value="{{ p.latest_name }}">
+                                <button type="submit" class="mini btn-secondary">改用新名恢复</button>
+                            </form>
+                            {% endif %}
+                        </div>
+                        {% endif %}
                     {% elif p.error %}
                         <span style="color:#ff6b6b; font-size:0.85em;">{{ p.error }}</span>
                     {% elif wrote %}
