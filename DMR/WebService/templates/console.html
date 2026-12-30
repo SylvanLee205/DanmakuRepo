@@ -14,7 +14,9 @@
 {% block content %}
 <div class="card">
     <div class="card-head">
-        <h2>运行状态
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            运行状态
             <span class="run-badge run-badge-wait" id="run-badge"><i class="dot"></i><span id="run-text">检测中…</span></span>
         </h2>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -33,17 +35,17 @@
         <div class="rt-item"><span class="rt-k">24h 产出 / WAL</span><span class="rt-v" id="rt-24h">—</span></div>
     </div>
     <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
-    <details class="ops-fold">
-        <summary>更多运维工具与目录直达（体检 / 推送 / Cookie / 打开项目目录…）</summary>
-        <div class="ops-bar" id="ops-bar">
+    <div class="ops-panel">
+        <div class="ops-row" id="ops-bar">
+            <span class="ops-row-label">运维脚本</span>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="doctor" data-label="一键体检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>一键体检</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="post_boot" data-label="重启后检查"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>重启后检查</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="check_cookie" data-label="Cookie 自检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>Cookie 自检</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="push_preview" data-label="推送预览"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>推送预览</button>
             <button type="button" class="btn-sm btn-with-ico" data-ops="push_apply" data-label="推送双仓"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>推送双仓</button>
         </div>
-        <div class="dir-bar" id="ops-dir-bar">
-            <span class="dir-label">目录直达：</span>
+        <div class="ops-row ops-row-sub" id="ops-dir-bar">
+            <span class="ops-row-label">目录直达</span>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="root"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>根目录</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="raw_video"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>原视频</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="dm_video"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>弹幕版</button>
@@ -57,12 +59,16 @@
             </div>
             <pre id="ops-output" class="ops-output"></pre>
         </div>
-    </details>
+    </div>
 </div>
 
 <div class="card">
     <div class="card-head">
-        <h2>控制台输出 <span class="sse-badge" id="sse-badge">连接中</span></h2>
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            控制台输出
+            <span class="sse-badge" id="sse-badge">连接中</span>
+        </h2>
         <div class="console-tools">
             <select id="sel-level" class="mini-select" title="显示级别">
                 <option value="info" selected>控制台（INFO 及以上）</option>

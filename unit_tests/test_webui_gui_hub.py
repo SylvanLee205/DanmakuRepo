@@ -453,10 +453,11 @@ class WebUIGuiHubTestCase(DMRTestCase):
         self.assertIn('新建 YAML', manage)
         self.assertIn('href="/config/create"', manage)
 
-        # 4. 控制台页删除独立运维工具箱卡片，改为折叠 ops-fold + 精简状态格
+        # 4. 控制台页常驻显示 ops-panel + 精简状态格（不再折叠）
         console = self.client.get('/console').get_data(as_text=True)
         self.assertNotIn('<h2>运维工具箱</h2>', console)
-        self.assertIn('class="ops-fold"', console)
+        self.assertNotIn('class="ops-fold"', console)
+        self.assertIn('class="ops-panel"', console)
         for dom_id in ('id="rt-pid"', 'id="rt-hb"', 'id="rt-24h"'):
             self.assertIn(dom_id, console)
 
@@ -466,13 +467,23 @@ class WebUIGuiHubTestCase(DMRTestCase):
         for dom_id in ('id="render-tasks"', 'id="upload-tasks"', 'id="failed-renders"', 'id="failed-tasks"'):
             self.assertIn(dom_id, tasks)
 
-        # 6. 设置页：测试推送在吸底栏之前，重启 DMR 在吸底栏之内
+        # 6. 设置页：顶部锚点导航、6 张独立卡片、三层分割，按钮位置正确
         settings = self.client.get('/settings').get_data(as_text=True)
+        self.assertIn('class="anchor-bar"', settings)
+        self.assertEqual(settings.count('class="tier-divider"'), 3)
+        for sec in ('id="sec-render"', 'id="sec-danmaku"', 'id="sec-storage"',
+                    'id="sec-notify"', 'id="sec-cookie"', 'id="sec-env"'):
+            self.assertIn(sec, settings)
         sticky_pos = settings.index('class="sticky-save-bar"')
         test_btn_pos = settings.index('id="btn-test-notify"')
         restart_btn_pos = settings.index('id="btn-settings-restart"')
         self.assertLess(test_btn_pos, sticky_pos)
         self.assertGreater(restart_btn_pos, sticky_pos)
+
+        # 7. 登录页品牌名统一为 DanmakuRepo
+        login_html = self.client.get('/login').get_data(as_text=True)
+        self.assertIn('DanmakuRepo', login_html)
+        self.assertNotIn('DanmakuRender 5', login_html)
 
     def test_ops_open_dir_and_template_placement(self):
         # 1. 非法目录键拒绝
@@ -515,15 +526,15 @@ class WebUIGuiHubTestCase(DMRTestCase):
             self.assertFalse(r_ts.get_json()['opened'])
             m_start.assert_not_called()
 
-        # 4. 界面位置：首页无 data-open-dir，控制台 ops-fold 内含 4 个目录按钮
+        # 4. 界面位置：首页无 data-open-dir，控制台常驻 ops-panel 内含 4 个目录按钮
         home = self.client.get('/').get_data(as_text=True)
         self.assertNotIn('data-open-dir', home)
         console = self.client.get('/console').get_data(as_text=True)
-        fold_start = console.index('class="ops-fold"')
-        fold_html = console[fold_start:console.index('</details>', fold_start)]
-        self.assertIn('id="ops-dir-bar"', fold_html)
+        panel_start = console.index('class="ops-panel"')
+        panel_html = console[panel_start:console.index('id="ops-output-wrap"', panel_start)]
+        self.assertIn('id="ops-dir-bar"', panel_html)
         for key in ('root', 'raw_video', 'dm_video', 'configs'):
-            self.assertIn(f'data-open-dir="{key}"', fold_html)
+            self.assertIn(f'data-open-dir="{key}"', panel_html)
 
         # 5. 设置页含环境版本与组件更新卡片
         settings = self.client.get('/settings').get_data(as_text=True)

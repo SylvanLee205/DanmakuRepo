@@ -1,296 +1,346 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="card">
+<div class="card settings-header-card">
     <div class="card-head">
         <h2 class="sec-title">
             <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             全局设置
         </h2>
+        <span class="hint" style="margin:0;">保存自动备份至 <code>.temp/global.yml.bak-*</code> 并完整保留注释</span>
     </div>
-    <p class="hint" style="margin-top:-4px;">
-        修改会<strong>完整保留原注释</strong>并先自动备份到 <code>.temp/global.yml.bak-*</code>，再原子写入 <code>configs/global.yml</code>。保存后点「重启 DMR 生效」。
-    </p>
+    <nav class="anchor-bar" aria-label="设置分区跳转">
+        <a class="anchor-pill" href="#sec-render"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>渲染编码</a>
+        <a class="anchor-pill" href="#sec-danmaku"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>弹幕样式</a>
+        <a class="anchor-pill" href="#sec-storage"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>录制与清理</a>
+        <a class="anchor-pill" href="#sec-notify"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>Bark 通知</a>
+        <a class="anchor-pill" href="#sec-cookie"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>抖音 Cookie</a>
+        <a class="anchor-pill" href="#sec-env"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>运行环境</a>
+    </nav>
+</div>
 
-    <form method="post" action="{{ url_for('settings_page') }}" id="global-settings-form">
-        <input type="hidden" name="_dm_full_form" value="1">
+<form method="post" action="{{ url_for('settings_page') }}" id="global-settings-form">
+    <input type="hidden" name="_dm_full_form" value="1">
 
-        <!-- ── 渲染与编码参数 ── -->
-        <div class="settings-section">
-            <h3 class="sec-title">
+    <div class="tier-divider"><span>核心配置 · 编码与弹幕（常用 · 保存后需重启生效）</span></div>
+
+    <!-- ── 卡片 1：渲染与编码 ── -->
+    <div class="card card-core" id="sec-render">
+        <div class="card-head">
+            <h2 class="sec-title">
                 <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
-                渲染与编码参数
-            </h3>
-            <div class="form-grid">
-                <label class="field">
-                    <span>视频编码器（<code>vencoder</code>）</span>
-                    <input type="text" name="vencoder" list="vencoder-list" value="{{ s.vencoder }}" required>
-                    <datalist id="vencoder-list">
-                        <option value="hevc_qsv">Intel 核显 H.265（推荐）</option>
-                        <option value="h264_qsv">Intel 核显 H.264</option>
-                        <option value="hevc_nvenc">NVIDIA H.265</option>
-                        <option value="h264_nvenc">NVIDIA H.264</option>
-                        <option value="libx265">CPU 软编 H.265</option>
-                        <option value="libx264">CPU 软编 H.264</option>
-                    </datalist>
-                </label>
-                <label class="field">
-                    <span>音频编码器（<code>aencoder</code>）</span>
-                    <input type="text" name="aencoder" list="aencoder-list" value="{{ s.aencoder }}" required>
-                    <datalist id="aencoder-list">
-                        <option value="libopus">Opus（体积小，推荐）</option>
-                        <option value="aac">AAC（兼容性最好）</option>
-                        <option value="copy">直通不重编码</option>
-                    </datalist>
-                </label>
-                <label class="field">
-                    <span>关键帧间隔（秒，留空=默认）</span>
-                    <input type="number" name="gop_multiplier" min="1" max="30" value="{{ s.gop_multiplier }}" placeholder="例如 4">
-                </label>
-                <label class="field">
-                    <span>硬编失败重试次数 / 间隔(秒)</span>
-                    <div class="pair-input">
-                        <input type="number" name="hw_retry" min="0" max="5" value="{{ s.hw_retry }}" title="重试次数" required>
-                        <input type="number" name="hw_retry_delay" min="5" max="600" value="{{ s.hw_retry_delay }}" title="重试间隔(秒)" required>
-                    </div>
-                </label>
-                <label class="field field-wide">
-                    <span>视频编码器参数（<code>vencoder_args</code>，每行一对或空格分隔）</span>
-                    <textarea name="vencoder_args" rows="4" class="mono-box" placeholder="-preset medium&#10;-global_quality:v 30&#10;-tag:v hvc1&#10;-movflags +faststart">{{ s.vencoder_args_text }}</textarea>
-                    <small class="field-tip">QSV 提示：<code>-global_quality:v</code> 越小画质越好体积越大（常用 26~32）；<code>-preset</code> 可选 <code>faster / medium / slow</code>。</small>
-                </label>
-                <label class="field field-wide">
-                    <span>音频编码器参数（<code>aencoder_args</code>，每行一对或空格分隔）</span>
-                    <textarea name="aencoder_args" rows="3" class="mono-box" placeholder="-b:a 96k&#10;-vbr:a on">{{ s.aencoder_args_text }}</textarea>
-                    <small class="field-tip">Opus 常用 <code>-b:a 96k -vbr:a on</code>；AAC 常用 <code>-b:a 128k</code>。</small>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="source_health_check" {{ 'checked' if s.source_health_check else '' }}>
-                    <span>渲染前源视频体检（坏源自动跳过并清理）</span>
-                </label>
-            </div>
-
-            <details class="sub-fold">
-                <summary>硬件编码失败降级软编（<code>fallback_vencoder</code>）与跳过上传规则</summary>
-                <div class="form-grid" style="margin-top:12px;">
-                    <label class="field">
-                        <span>降级软编码器（留空不降级）</span>
-                        <input type="text" name="fallback_vencoder" list="vencoder-list" value="{{ s.fallback_vencoder }}">
-                    </label>
-                    <label class="field field-wide">
-                        <span>降级软编参数（<code>fallback_vencoder_args</code>）</span>
-                        <textarea name="fallback_vencoder_args" rows="3" class="mono-box">{{ s.fallback_vencoder_args_text }}</textarea>
-                    </label>
-                    <label class="check-card">
-                        <input type="checkbox" name="skip_enabled" {{ 'checked' if s.skip_enabled else '' }}>
-                        <span>启用高质量大文件跳过上传</span>
-                    </label>
-                    <label class="check-card">
-                        <input type="checkbox" name="skip_landscape" {{ 'checked' if s.skip_landscape else '' }}>
-                        <span>横屏计入命中条件</span>
-                    </label>
-                    <label class="check-card">
-                        <input type="checkbox" name="skip_require_landscape" {{ 'checked' if s.skip_require_landscape else '' }}>
-                        <span>横屏必选（竖屏绝不跳过上传）</span>
-                    </label>
-                    <label class="field">
-                        <span>跳过上传码率阈值（kbps）</span>
-                        <input type="number" name="skip_bitrate_kbps" min="0" max="50000" value="{{ s.skip_bitrate_kbps }}" required>
-                    </label>
-                    <label class="field">
-                        <span>跳过上传帧率阈值（fps）</span>
-                        <input type="number" name="skip_fps" min="0" max="240" value="{{ s.skip_fps }}" required>
-                    </label>
-                </div>
-            </details>
+                渲染与编码
+            </h2>
+            <span class="mod-badge mod-core">核心 · 需重启</span>
         </div>
 
-        <!-- ── 弹幕完整样式与实时预览 ── -->
-        <div class="settings-section">
-            <h3 class="sec-title">
+        <div class="field-group-title">编码器与重试策略</div>
+        <div class="form-grid form-grid-4">
+            <label class="field">
+                <span>视频编码器（<code>vencoder</code>）</span>
+                <input type="text" name="vencoder" list="vencoder-list" value="{{ s.vencoder }}" required>
+                <datalist id="vencoder-list">
+                    <option value="hevc_qsv">Intel 核显 H.265（推荐）</option>
+                    <option value="h264_qsv">Intel 核显 H.264</option>
+                    <option value="hevc_nvenc">NVIDIA H.265</option>
+                    <option value="h264_nvenc">NVIDIA H.264</option>
+                    <option value="libx265">CPU 软编 H.265</option>
+                    <option value="libx264">CPU 软编 H.264</option>
+                </datalist>
+            </label>
+            <label class="field">
+                <span>音频编码器（<code>aencoder</code>）</span>
+                <input type="text" name="aencoder" list="aencoder-list" value="{{ s.aencoder }}" required>
+                <datalist id="aencoder-list">
+                    <option value="libopus">Opus（体积小，推荐）</option>
+                    <option value="aac">AAC（兼容性最好）</option>
+                    <option value="copy">直通不重编码</option>
+                </datalist>
+            </label>
+            <label class="field">
+                <span>关键帧间隔（秒，留空=默认）</span>
+                <input type="number" name="gop_multiplier" min="1" max="30" value="{{ s.gop_multiplier }}" placeholder="例如 4">
+            </label>
+            <label class="field">
+                <span>硬编失败重试次数 / 间隔(秒)</span>
+                <div class="pair-input">
+                    <input type="number" name="hw_retry" min="0" max="5" value="{{ s.hw_retry }}" title="重试次数" required>
+                    <input type="number" name="hw_retry_delay" min="5" max="600" value="{{ s.hw_retry_delay }}" title="重试间隔(秒)" required>
+                </div>
+            </label>
+        </div>
+
+        <div class="field-group-title">FFmpeg 编码器参数</div>
+        <div class="form-grid form-grid-2">
+            <label class="field">
+                <span>视频编码器参数（<code>vencoder_args</code>，每行一对或空格分隔）</span>
+                <textarea name="vencoder_args" rows="4" class="mono-box" placeholder="-preset medium&#10;-global_quality:v 30&#10;-tag:v hvc1&#10;-movflags +faststart">{{ s.vencoder_args_text }}</textarea>
+                <small class="field-tip">QSV 提示：<code>-global_quality:v</code> 越小画质越好体积越大（常用 26~32）；<code>-preset</code> 可选 <code>faster / medium / slow</code>。</small>
+            </label>
+            <label class="field">
+                <span>音频编码器参数（<code>aencoder_args</code>，每行一对或空格分隔）</span>
+                <textarea name="aencoder_args" rows="4" class="mono-box" placeholder="-b:a 96k&#10;-vbr:a on">{{ s.aencoder_args_text }}</textarea>
+                <small class="field-tip">Opus 常用 <code>-b:a 96k -vbr:a on</code>；AAC 常用 <code>-b:a 128k</code>。</small>
+            </label>
+        </div>
+
+        <div class="check-row">
+            <label class="check-card">
+                <input type="checkbox" name="source_health_check" {{ 'checked' if s.source_health_check else '' }}>
+                <span>渲染前源视频体检（坏源自动跳过并清理）</span>
+            </label>
+        </div>
+
+        <details class="sub-fold">
+            <summary>高级：硬件失败降级软编（<code>fallback_vencoder</code>）与大文件跳过上传规则</summary>
+            <div class="form-grid form-grid-3" style="margin-top:12px;">
+                <label class="field">
+                    <span>降级软编码器（留空不降级）</span>
+                    <input type="text" name="fallback_vencoder" list="vencoder-list" value="{{ s.fallback_vencoder }}">
+                </label>
+                <label class="field">
+                    <span>跳过上传码率阈值（kbps）</span>
+                    <input type="number" name="skip_bitrate_kbps" min="0" max="50000" value="{{ s.skip_bitrate_kbps }}" required>
+                </label>
+                <label class="field">
+                    <span>跳过上传帧率阈值（fps）</span>
+                    <input type="number" name="skip_fps" min="0" max="240" value="{{ s.skip_fps }}" required>
+                </label>
+            </div>
+            <div class="field" style="margin-top:12px;">
+                <span>降级软编参数（<code>fallback_vencoder_args</code>）</span>
+                <textarea name="fallback_vencoder_args" rows="3" class="mono-box">{{ s.fallback_vencoder_args_text }}</textarea>
+            </div>
+            <div class="check-row">
+                <label class="check-card">
+                    <input type="checkbox" name="skip_enabled" {{ 'checked' if s.skip_enabled else '' }}>
+                    <span>启用高质量大文件跳过上传</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="skip_landscape" {{ 'checked' if s.skip_landscape else '' }}>
+                    <span>横屏计入命中条件</span>
+                </label>
+                <label class="check-card">
+                    <input type="checkbox" name="skip_require_landscape" {{ 'checked' if s.skip_require_landscape else '' }}>
+                    <span>横屏必选（竖屏绝不跳过上传）</span>
+                </label>
+            </div>
+        </details>
+    </div>
+
+    <!-- ── 卡片 2：弹幕样式与实时预览 ── -->
+    <div class="card card-core" id="sec-danmaku">
+        <div class="card-head">
+            <h2 class="sec-title">
                 <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                弹幕完整样式（格式：<code>{{ s.dm_format }}</code>）
-            </h3>
+                弹幕样式与实时预览（<code>{{ s.dm_format }}</code>）
+            </h2>
+            <span class="mod-badge mod-core">核心 · 需重启</span>
+        </div>
 
-            <div class="dm-preview-stage" id="dm-preview-stage">
-                <div class="dm-preview-zone" id="dm-preview-zone">
-                    <span class="dm-preview-label" id="dm-preview-label">占屏 20%</span>
-                    <div class="dm-preview-line" id="dm-line-1">主播晚上好！今天画面好清晰</div>
-                    <div class="dm-preview-line" id="dm-line-2">666666 哈哈哈哈太好笑了</div>
+        <div class="dm-preview-stage" id="dm-preview-stage">
+            <div class="dm-preview-zone" id="dm-preview-zone">
+                <span class="dm-preview-label" id="dm-preview-label">占屏 20%</span>
+                <div class="dm-preview-line" id="dm-line-1">主播晚上好！今天画面好清晰</div>
+                <div class="dm-preview-line" id="dm-line-2">666666 哈哈哈哈太好笑了</div>
+            </div>
+            <span class="dm-preview-hint">1080P 比例实时预览（仅示意相对位置与描边）</span>
+        </div>
+
+        <div class="field-group-title">外观与描边</div>
+        <div class="form-grid form-grid-5">
+            <label class="field">
+                <span>字体（<code>font</code>）</span>
+                <input type="text" name="font" id="dm-font" list="dm-font-list" value="{{ s.font }}" required>
+                <datalist id="dm-font-list">
+                    <option value="Source Han Sans SC">思源黑体（当前）</option>
+                    <option value="Microsoft YaHei">微软雅黑</option>
+                    <option value="SimHei">黑体</option>
+                    <option value="Noto Sans SC">Noto Sans SC</option>
+                </datalist>
+            </label>
+            <label class="field">
+                <span>字号（<code>fontsize</code>）</span>
+                <input type="number" name="fontsize" id="dm-fontsize" min="12" max="72" value="{{ s.fontsize }}" required>
+            </label>
+            <label class="field">
+                <span>不透明度（<code>opacity</code>）</span>
+                <input type="number" step="0.01" name="opacity" id="dm-opacity" min="0.1" max="1.0" value="{{ '%g'|format(s.opacity) }}" required>
+            </label>
+            <label class="field">
+                <span>描边色（<code>outlinecolor</code>）</span>
+                <div class="color-field">
+                    <input type="color" id="dm-outline-picker" value="#{{ s.outlinecolor }}">
+                    <input type="text" name="outlinecolor" id="dm-outline-hex" maxlength="6" pattern="[0-9a-fA-F]{6}" value="{{ s.outlinecolor }}" required>
                 </div>
-                <span class="dm-preview-hint">1080P 比例实时预览（仅示意相对位置与描边）</span>
-            </div>
-
-            <div class="form-grid" style="margin-top:14px;">
-                <label class="field">
-                    <span>字体（<code>font</code>）</span>
-                    <input type="text" name="font" id="dm-font" list="dm-font-list" value="{{ s.font }}" required>
-                    <datalist id="dm-font-list">
-                        <option value="Source Han Sans SC">思源黑体（当前）</option>
-                        <option value="Microsoft YaHei">微软雅黑</option>
-                        <option value="SimHei">黑体</option>
-                        <option value="Noto Sans SC">Noto Sans SC</option>
-                    </datalist>
-                </label>
-                <label class="field">
-                    <span>字号（<code>fontsize</code>）</span>
-                    <input type="number" name="fontsize" id="dm-fontsize" min="12" max="72" value="{{ s.fontsize }}" required>
-                </label>
-                <label class="field">
-                    <span>行距 / 上下间距（<code>margin_h</code>）</span>
-                    <input type="number" step="any" name="margin_h" id="dm-margin-h" min="0" max="500" value="{{ '%g'|format(s.margin_h) }}" required>
-                    <small class="field-tip">0~1 为屏高比例，&gt;1 为像素</small>
-                </label>
-                <label class="field">
-                    <span>左右间距 / 密度（<code>margin_w</code>）</span>
-                    <input type="number" step="any" name="margin_w" id="dm-margin-w" min="-1" max="500" value="{{ '%g'|format(s.margin_w) }}" required>
-                    <small class="field-tip">越大越稀疏，<code>-1</code> 允许叠加</small>
-                </label>
-                <label class="field">
-                    <span>占屏最大比例（<code>dmrate</code>）</span>
-                    <input type="number" step="0.01" name="dmrate" id="dm-dmrate" min="0.05" max="0.8" value="{{ '%g'|format(s.dmrate) }}" required>
-                    <small class="field-tip">如 0.2 = 上部 20% 区域</small>
-                </label>
-                <label class="field">
-                    <span>距顶部像素（<code>dst</code>）</span>
-                    <input type="number" name="dst" id="dm-dst" min="0" max="1080" value="{{ s.dst }}" required>
-                </label>
-                <label class="field">
-                    <span>停留时长秒（<code>dmduration</code>）</span>
-                    <input type="number" name="dmduration" min="3" max="40" value="{{ s.dmduration }}" required>
-                </label>
-                <label class="field">
-                    <span>不透明度（<code>opacity</code>）</span>
-                    <input type="number" step="0.01" name="opacity" id="dm-opacity" min="0.1" max="1.0" value="{{ '%g'|format(s.opacity) }}" required>
-                </label>
-                <label class="field">
-                    <span>描边颜色（<code>outlinecolor</code>，6 位 hex）</span>
-                    <div class="color-field">
-                        <input type="color" id="dm-outline-picker" value="#{{ s.outlinecolor }}">
-                        <input type="text" name="outlinecolor" id="dm-outline-hex" maxlength="6" pattern="[0-9a-fA-F]{6}" value="{{ s.outlinecolor }}" required>
-                    </div>
-                </label>
-                <label class="field">
-                    <span>描边宽度（<code>outlinesize</code>）</span>
-                    <input type="number" step="0.01" name="outlinesize" id="dm-outlinesize" min="0" max="10" value="{{ '%g'|format(s.outlinesize) }}" required>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="auto_fontsize" {{ 'checked' if s.auto_fontsize else '' }}>
-                    <span>自适应字号（按 1080P 等比缩放）</span>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="gift_enabled" {{ 'checked' if s.gift_enabled else '' }}>
-                    <span>启用礼物弹幕（含 <code>gift</code>）</span>
-                </label>
-            </div>
+            </label>
+            <label class="field">
+                <span>描边宽（<code>outlinesize</code>）</span>
+                <input type="number" step="0.01" name="outlinesize" id="dm-outlinesize" min="0" max="10" value="{{ '%g'|format(s.outlinesize) }}" required>
+            </label>
         </div>
 
-        <!-- ── 录制与守护 ── -->
-        <div class="settings-section">
-            <h3 class="sec-title">
-                <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
-                录制与坏流守护
-            </h3>
-            <div class="form-grid">
-                <label class="field">
-                    <span>分段时长（分钟）</span>
-                    <input type="number" name="segment_min" min="5" max="240" value="{{ s.segment_min }}" required>
-                </label>
-                <label class="field">
-                    <span>下播合并等待（分钟）</span>
-                    <input type="number" name="stop_wait_time" min="0" max="360" value="{{ s.stop_wait_time }}" required>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="discard_bad_stream" {{ 'checked' if s.discard_bad_stream else '' }}>
-                    <span>录制期坏流守护（自动切断并二次复核）</span>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="segment_on_resolution_change" {{ 'checked' if s.segment_on_resolution_change else '' }}>
-                    <span>清晰度换档自动切段</span>
-                </label>
-            </div>
+        <div class="field-group-title">区域与密度</div>
+        <div class="form-grid form-grid-5">
+            <label class="field">
+                <span>占屏比例（<code>dmrate</code>）</span>
+                <input type="number" step="0.01" name="dmrate" id="dm-dmrate" min="0.05" max="0.8" value="{{ '%g'|format(s.dmrate) }}" required>
+                <small class="field-tip">如 0.2 = 上部 20%</small>
+            </label>
+            <label class="field">
+                <span>距顶像素（<code>dst</code>）</span>
+                <input type="number" name="dst" id="dm-dst" min="0" max="1080" value="{{ s.dst }}" required>
+            </label>
+            <label class="field">
+                <span>停留秒（<code>dmduration</code>）</span>
+                <input type="number" name="dmduration" min="3" max="40" value="{{ s.dmduration }}" required>
+            </label>
+            <label class="field">
+                <span>行距（<code>margin_h</code>）</span>
+                <input type="number" step="any" name="margin_h" id="dm-margin-h" min="0" max="500" value="{{ '%g'|format(s.margin_h) }}" required>
+                <small class="field-tip">0~1 比例，&gt;1 像素</small>
+            </label>
+            <label class="field">
+                <span>左右距（<code>margin_w</code>）</span>
+                <input type="number" step="any" name="margin_w" id="dm-margin-w" min="-1" max="500" value="{{ '%g'|format(s.margin_w) }}" required>
+                <small class="field-tip"><code>-1</code> 允许叠加</small>
+            </label>
         </div>
 
-        <!-- ── 清理、磁盘水位与维护 ── -->
-        <div class="settings-section">
-            <h3 class="sec-title">
+        <div class="check-row">
+            <label class="check-card">
+                <input type="checkbox" name="auto_fontsize" {{ 'checked' if s.auto_fontsize else '' }}>
+                <span>自适应字号（按 1080P 等比缩放）</span>
+            </label>
+            <label class="check-card">
+                <input type="checkbox" name="gift_enabled" {{ 'checked' if s.gift_enabled else '' }}>
+                <span>启用礼物弹幕（含 <code>gift</code>）</span>
+            </label>
+        </div>
+    </div>
+
+    <div class="tier-divider"><span>系统守护与通知（低频维护 · 保存后需重启生效）</span></div>
+
+    <!-- ── 卡片 3：录制、清理与磁盘水位 ── -->
+    <div class="card" id="sec-storage">
+        <div class="card-head">
+            <h2 class="sec-title">
                 <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-                清理、磁盘水位与维护
-            </h3>
-            <div class="form-grid">
-                <label class="field">
-                    <span>源视频延迟清理（小时）</span>
-                    <input type="number" name="clean_delay_hours" min="1" max="720" value="{{ s.clean_delay_hours }}" required>
-                </label>
-                <label class="field">
-                    <span>磁盘告警水位（GB）</span>
-                    <input type="number" name="warn_gb" min="20" max="2000" value="{{ s.warn_gb }}" required>
-                </label>
-                <label class="field">
-                    <span>磁盘自动清理水位（GB）</span>
-                    <input type="number" name="critical_gb" min="10" max="1500" value="{{ s.critical_gb }}" required>
-                </label>
-                <label class="field">
-                    <span>磁盘紧急停录水位（GB）</span>
-                    <input type="number" name="emergency_gb" min="5" max="1000" value="{{ s.emergency_gb }}" required>
-                </label>
-                <label class="field">
-                    <span>日志保留天数</span>
-                    <input type="number" name="log_keep_days" min="1" max="365" value="{{ s.log_keep_days }}" required>
-                </label>
-                <label class="field">
-                    <span>定时体检时间（HH:MM）</span>
-                    <input type="text" name="doctor_at" pattern="([01]\d|2[0-3]):[0-5]\d" value="{{ s.doctor_at }}" required>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="disk_guard_enabled" {{ 'checked' if s.disk_guard_enabled else '' }}>
-                    <span>启用磁盘水位保护</span>
-                </label>
-                <label class="check-card">
-                    <input type="checkbox" name="doctor_enabled" {{ 'checked' if s.doctor_enabled else '' }}>
-                    <span>启用每日自动体检</span>
-                </label>
-            </div>
+                录制、清理与磁盘水位
+            </h2>
+            <span class="mod-badge mod-sys">系统 · 需重启</span>
         </div>
 
-        <!-- ── 通知 ── -->
-        <div class="settings-section">
-            <h3 class="sec-title">
+        <div class="field-group-title">录制与切段</div>
+        <div class="form-grid form-grid-2">
+            <label class="field">
+                <span>分段时长（分钟）</span>
+                <input type="number" name="segment_min" min="5" max="240" value="{{ s.segment_min }}" required>
+            </label>
+            <label class="field">
+                <span>下播合并等待（分钟）</span>
+                <input type="number" name="stop_wait_time" min="0" max="360" value="{{ s.stop_wait_time }}" required>
+            </label>
+        </div>
+        <div class="check-row">
+            <label class="check-card">
+                <input type="checkbox" name="discard_bad_stream" {{ 'checked' if s.discard_bad_stream else '' }}>
+                <span>录制期坏流守护（自动切断并二次复核）</span>
+            </label>
+            <label class="check-card">
+                <input type="checkbox" name="segment_on_resolution_change" {{ 'checked' if s.segment_on_resolution_change else '' }}>
+                <span>清晰度换档自动切段</span>
+            </label>
+        </div>
+
+        <div class="field-group-title">延迟清理、磁盘水位与定时体检</div>
+        <div class="form-grid form-grid-3">
+            <label class="field">
+                <span>源视频延迟清理（小时）</span>
+                <input type="number" name="clean_delay_hours" min="1" max="720" value="{{ s.clean_delay_hours }}" required>
+            </label>
+            <label class="field">
+                <span>磁盘告警水位（GB）</span>
+                <input type="number" name="warn_gb" min="20" max="2000" value="{{ s.warn_gb }}" required>
+            </label>
+            <label class="field">
+                <span>磁盘自动清理水位（GB）</span>
+                <input type="number" name="critical_gb" min="10" max="1500" value="{{ s.critical_gb }}" required>
+            </label>
+            <label class="field">
+                <span>磁盘紧急停录水位（GB）</span>
+                <input type="number" name="emergency_gb" min="5" max="1000" value="{{ s.emergency_gb }}" required>
+            </label>
+            <label class="field">
+                <span>日志保留天数</span>
+                <input type="number" name="log_keep_days" min="1" max="365" value="{{ s.log_keep_days }}" required>
+            </label>
+            <label class="field">
+                <span>定时体检时间（HH:MM）</span>
+                <input type="text" name="doctor_at" pattern="([01]\d|2[0-3]):[0-5]\d" value="{{ s.doctor_at }}" required>
+            </label>
+        </div>
+        <div class="check-row">
+            <label class="check-card">
+                <input type="checkbox" name="disk_guard_enabled" {{ 'checked' if s.disk_guard_enabled else '' }}>
+                <span>启用磁盘水位保护</span>
+            </label>
+            <label class="check-card">
+                <input type="checkbox" name="doctor_enabled" {{ 'checked' if s.doctor_enabled else '' }}>
+                <span>启用每日自动体检</span>
+            </label>
+        </div>
+    </div>
+
+    <!-- ── 卡片 4：Bark 推送通知 ── -->
+    <div class="card" id="sec-notify">
+        <div class="card-head">
+            <h2 class="sec-title">
                 <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
                 Bark 推送通知
-            </h3>
-            <p class="hint" style="margin-top:0;">
-                当前状态：<strong>{{ s.bark_masked }}</strong>（留空下方地址则保持原值不变）
-            </p>
-            <div class="form-grid">
-                <label class="field field-wide">
-                    <span>新 Bark 推送地址（可选，如 <code>https://api.day.app/你的Key</code>）</span>
-                    <input type="password" name="bark_url" placeholder="留空不修改" autocomplete="off">
-                </label>
-                <label class="field">
-                    <span>推送分组</span>
-                    <input type="text" name="bark_group" value="{{ s.bark_group }}">
-                </label>
-            </div>
-            <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-                <button type="button" class="btn-secondary btn-sm btn-with-ico" id="btn-test-notify"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>发送测试推送</button>
-                <span class="hint" id="notify-test-msg" style="margin:0;"></span>
+            </h2>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span class="count-pill">{{ s.bark_masked }}</span>
+                <span class="mod-badge mod-sys">通知 · 需重启</span>
             </div>
         </div>
+        <div class="form-grid form-grid-2-1">
+            <label class="field">
+                <span>新 Bark 推送地址（留空保持原值不变，如 <code>https://api.day.app/你的Key</code>）</span>
+                <input type="password" name="bark_url" placeholder="留空不修改" autocomplete="off">
+            </label>
+            <label class="field">
+                <span>推送分组</span>
+                <input type="text" name="bark_group" value="{{ s.bark_group }}">
+            </label>
+        </div>
+        <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" id="btn-test-notify"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>发送测试推送</button>
+            <span class="hint" id="notify-test-msg" style="margin:0;"></span>
+        </div>
+    </div>
 
-        <div class="sticky-save-bar">
+    <div class="sticky-save-bar">
+        <span class="sticky-save-note">以上 4 个模块将原子写入 <code>configs/global.yml</code>（保留注释并自动备份）</span>
+        <div class="sticky-save-actions">
             <button type="submit" class="btn-with-ico"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>保存全局设置</button>
             <button type="button" class="btn-danger-soft btn-with-ico" id="btn-settings-restart"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>重启 DMR 生效</button>
         </div>
-    </form>
-</div>
+    </div>
+</form>
 
-<div class="card">
-    <h2 class="sec-title">
-        <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-        抖音弹幕小号 Cookie（独立存放，不进 git）
-    </h2>
-    <p class="hint" style="margin-top:-2px;" id="cookie-status-text">
+<div class="tier-divider"><span>独立配置与系统组件（独立保存 / 实时生效，不随上方表单提交）</span></div>
+
+<!-- ── 卡片 5：抖音弹幕小号 Cookie ── -->
+<div class="card" id="sec-cookie">
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            抖音弹幕小号 Cookie
+        </h2>
+        <span class="mod-badge mod-live">独立文件 · 实时生效</span>
+    </div>
+    <p class="hint" style="margin-top:0;" id="cookie-status-text">
         {% if s.cookie_status.count %}
             已解析 {{ s.cookie_status.count }} 个字段 ·
             ttwid: {{ '有' if s.cookie_status.has_ttwid else '无' }} ·
@@ -301,9 +351,9 @@
         {% endif %}
     </p>
     <p class="hint">
-        存放位置：<code>.login_info/douyin_dm_cookies.txt</code>，仅用于弹幕 WebSocket 连接，不参与开播状态轮询。这里不回显已保存的明文。
+        存放位置：<code>.login_info/douyin_dm_cookies.txt</code>（不进 git），仅用于弹幕 WebSocket 连接，不回显已保存的明文。
     </p>
-    <textarea id="cookie-input" rows="4" placeholder="粘贴小号 Cookie 字符串、JSON 字典，或浏览器扩展导出的 JSON 数组…"></textarea>
+    <textarea id="cookie-input" rows="3" placeholder="粘贴小号 Cookie 字符串、JSON 字典，或浏览器扩展导出的 JSON 数组…"></textarea>
     <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
         <button type="button" class="btn-with-ico" id="btn-save-cookie"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>保存 Cookie</button>
         <button type="button" class="btn-danger-soft btn-with-ico" id="btn-clear-cookie"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>清空并退回匿名</button>
@@ -311,15 +361,19 @@
     </div>
 </div>
 
-<div class="card">
+<!-- ── 卡片 6：运行环境与组件更新 ── -->
+<div class="card" id="sec-env">
     <div class="card-head">
         <h2 class="sec-title">
             <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             运行环境与组件更新
         </h2>
-        <button type="button" class="btn-secondary btn-sm btn-with-ico" id="btn-env-refresh"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新检测</button>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <span class="mod-badge mod-sys">系统组件</span>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" id="btn-env-refresh"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新检测</button>
+        </div>
     </div>
-    <div class="rt-grid">
+    <div class="env-grid">
         <div class="rt-item"><span class="rt-k">Python 解释器</span><span class="rt-v" id="env-py">检测中…</span><span class="env-path" id="env-py-path"></span></div>
         <div class="rt-item"><span class="rt-k">FFmpeg</span><span class="rt-v" id="env-ffmpeg">检测中…</span><span class="env-path" id="env-ffmpeg-path"></span></div>
         <div class="rt-item"><span class="rt-k">FFprobe</span><span class="rt-v" id="env-ffprobe">检测中…</span><span class="env-path" id="env-ffprobe-path"></span></div>
@@ -345,6 +399,11 @@
 <script>
 (function () {
     function $(id) { return document.getElementById(id); }
+
+    function shortVer(v) {
+        if (!v) return '';
+        return String(v).replace(/\s+Copyright\s*\(c\).*$/i, '').trim();
+    }
 
     // 弹幕实时预览
     function updateDmPreview() {
@@ -494,7 +553,10 @@
                     var item = tools[k] || {};
                     var vEl = $('env-' + k);
                     var pEl = $('env-' + k + '-path');
-                    if (vEl) vEl.textContent = item.found ? (item.version || '已安装') : '未找到';
+                    if (vEl) {
+                        vEl.textContent = item.found ? (shortVer(item.version) || '已安装') : '未找到';
+                        vEl.title = item.version || '';
+                    }
                     if (pEl) pEl.textContent = item.path ? ((item.in_project_tools ? '[tools/] ' : '') + item.path) : '';
                 });
             })
