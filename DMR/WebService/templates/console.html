@@ -34,13 +34,21 @@
     </div>
     <div class="hint rt-hint" id="restart-hint" style="display:none;"></div>
     <details class="ops-fold">
-        <summary>更多运维脚本（一键体检 / 推送双仓 / Cookie 自检…）</summary>
+        <summary>更多运维工具与目录直达（体检 / 推送 / Cookie / 打开项目目录…）</summary>
         <div class="ops-bar" id="ops-bar">
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="doctor" data-label="一键体检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>一键体检</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="post_boot" data-label="重启后检查"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>重启后检查</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="check_cookie" data-label="Cookie 自检"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>Cookie 自检</button>
             <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="push_preview" data-label="推送预览"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>推送预览</button>
             <button type="button" class="btn-sm btn-with-ico" data-ops="push_apply" data-label="推送双仓"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>推送双仓</button>
+        </div>
+        <div class="dir-bar" id="ops-dir-bar">
+            <span class="dir-label">目录直达：</span>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="root"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>根目录</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="raw_video"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>原视频</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="dm_video"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>弹幕版</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-open-dir="configs"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>configs</button>
+            <span class="hint" id="ops-dir-hint" style="display:none; margin:0;"></span>
         </div>
         <div id="ops-output-wrap" class="ops-output-wrap" style="display:none;">
             <div class="ops-output-head">
@@ -413,6 +421,8 @@
     if (window.DmrOps) {
         window.DmrOps.bind({
             barId: 'ops-bar',
+            dirBarId: 'ops-dir-bar',
+            dirHintId: 'ops-dir-hint',
             outputWrapId: 'ops-output-wrap',
             outputTitleId: 'ops-output-title',
             outputId: 'ops-output',

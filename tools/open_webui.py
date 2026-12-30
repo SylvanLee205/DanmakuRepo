@@ -104,15 +104,35 @@ def _port_listening(port: int, timeout: float = 0.8) -> bool:
 
 
 def find_app_browser() -> str | None:
-    """查找本机支持 ``--app=`` 独立窗口模式的 Edge 或 Chrome。"""
-    candidates = [
-        shutil.which('msedge'),
-        r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
-        r'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
-        shutil.which('chrome'),
-        r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-        r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
-    ]
+    """查找本机支持 ``--app=`` 独立窗口模式的 Chromium 系浏览器（Windows / Linux / macOS）。"""
+    if sys.platform == 'win32':
+        candidates = [
+            shutil.which('msedge'),
+            r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+            r'C:\Program Files\Microsoft\Edge\Application\msedge.exe',
+            shutil.which('chrome'),
+            r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+            r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+        ]
+    elif sys.platform == 'darwin':
+        candidates = [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+            shutil.which('google-chrome'),
+            shutil.which('chromium'),
+        ]
+    else:
+        candidates = [
+            shutil.which('google-chrome'),
+            shutil.which('chromium'),
+            shutil.which('chromium-browser'),
+            shutil.which('microsoft-edge'),
+            '/usr/bin/google-chrome',
+            '/usr/bin/chromium',
+            '/usr/bin/chromium-browser',
+            '/usr/bin/microsoft-edge',
+        ]
     for path in candidates:
         if path and os.path.isfile(path):
             return path
@@ -130,21 +150,39 @@ def build_app_launch_cmd(url: str, browser_exe: str | None = None) -> list[str] 
 def _ensure_dmr_running(port: int, wait_seconds: int = 25) -> bool:
     if _port_listening(port):
         return True
-    bat = os.path.join(ROOT, 'Start_Render.bat')
-    if not os.path.isfile(bat):
-        return False
-    print(f'[提示] 端口 {port} 未监听，正在自动启动 DMR...')
-    sys_root = os.environ.get('SystemRoot') or r'C:\Windows'
-    explorer = os.path.join(sys_root, 'explorer.exe')
-    try:
-        subprocess.Popen(
-            [explorer if os.path.isfile(explorer) else 'explorer.exe', bat],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception as e:
-        print(f'[错误] 自动启动失败：{e}')
-        return False
+    if sys.platform == 'win32':
+        bat = os.path.join(ROOT, 'Start_Render.bat')
+        if not os.path.isfile(bat):
+            return False
+        print(f'[提示] 端口 {port} 未监听，正在自动启动 DMR...')
+        sys_root = os.environ.get('SystemRoot') or r'C:\Windows'
+        explorer = os.path.join(sys_root, 'explorer.exe')
+        try:
+            subprocess.Popen(
+                [explorer if os.path.isfile(explorer) else 'explorer.exe', bat],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as e:
+            print(f'[错误] 自动启动失败：{e}')
+            return False
+    else:
+        start_sh = os.path.join(ROOT, 'start.sh')
+        if not os.path.isfile(start_sh):
+            return False
+        print(f'[提示] 端口 {port} 未监听，正在后台启动 DMR（start.sh）...')
+        try:
+            subprocess.Popen(
+                ['sh', start_sh, '--quiet'],
+                cwd=ROOT,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception as e:
+            print(f'[错误] 自动启动失败：{e}')
+            return False
     deadline = time.monotonic() + max(5, wait_seconds)
     while time.monotonic() < deadline:
         if _port_listening(port):

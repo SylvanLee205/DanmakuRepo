@@ -474,6 +474,132 @@ class WebUIGuiHubTestCase(DMRTestCase):
         self.assertLess(test_btn_pos, sticky_pos)
         self.assertGreater(restart_btn_pos, sticky_pos)
 
+    def test_ops_open_dir_and_template_placement(self):
+        # 1. 非法目录键拒绝
+        r_bad = self.client.post('/api/ops/open_dir', json={'key': '../etc'})
+        self.assertEqual(r_bad.status_code, 400)
+        self.assertFalse(r_bad.get_json()['ok'])
+
+        # 2. 本机请求调用 opener 打开白名单目录
+        os.makedirs(os.path.join('直播回放', '原视频'), exist_ok=True)
+        from DMR.WebService import ops_runner
+        opened_paths = []
+        for key in ('root', 'raw_video', 'dm_video', 'configs'):
+            res = ops_runner.open_project_dir(
+                key, root=self.tmp.name, is_local=True, opener=opened_paths.append,
+            )
+            self.assertTrue(res['ok'], res)
+            self.assertTrue(res['opened'])
+            self.assertTrue(os.path.isdir(res['path']))
+        self.assertEqual(len(opened_paths), 4)
+
+        # 3. 远程代理请求（Tailscale / X-Forwarded-For）不弹宿主机窗口，仅回显路径
+        with mock.patch('DMR.WebService.ops_runner.os.startfile', create=True) as m_start:
+            r_remote = self.client.post(
+                '/api/ops/open_dir',
+                json={'key': 'configs'},
+                headers={'X-Forwarded-For': '203.0.113.10'},
+            )
+            self.assertEqual(r_remote.status_code, 200)
+            d_remote = r_remote.get_json()
+            self.assertTrue(d_remote['ok'])
+            self.assertFalse(d_remote['opened'])
+            self.assertIn('configs', d_remote['path'])
+            m_start.assert_not_called()
+
+            r_ts = self.client.post(
+                '/api/ops/open_dir',
+                json={'key': 'root'},
+                headers={'Tailscale-User-Login': 'user@example.com'},
+            )
+            self.assertFalse(r_ts.get_json()['opened'])
+            m_start.assert_not_called()
+
+        # 4. 界面位置：首页无 data-open-dir，控制台 ops-fold 内含 4 个目录按钮
+        home = self.client.get('/').get_data(as_text=True)
+        self.assertNotIn('data-open-dir', home)
+        console = self.client.get('/console').get_data(as_text=True)
+        fold_start = console.index('class="ops-fold"')
+        fold_html = console[fold_start:console.index('</details>', fold_start)]
+        self.assertIn('id="ops-dir-bar"', fold_html)
+        for key in ('root', 'raw_video', 'dm_video', 'configs'):
+            self.assertIn(f'data-open-dir="{key}"', fold_html)
+
+        # 5. 设置页含环境版本与组件更新卡片
+        settings = self.client.get('/settings').get_data(as_text=True)
+        self.assertIn('id="env-ops-bar"', settings)
+        self.assertIn('data-ops="update_ffmpeg"', settings)
+        self.assertIn('data-ops="update_deps"', settings)
+
+    def test_runtime_env_api_and_update_runtime_script(self):
+        import zipfile
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        mod_path = os.path.join(root, 'tools', 'update_runtime.py')
+        spec = importlib.util.spec_from_file_location('_test_update_runtime', mod_path)
+        ur = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ur)
+
+        # /api/runtime/env 结构正常
+        r_env = self.client.get('/api/runtime/env')
+        self.assertEqual(r_env.status_code, 200)
+        d_env = r_env.get_json()
+        self.assertTrue(d_env['ok'])
+        self.assertIn('python', d_env)
+        self.assertIn('platform', d_env)
+        self.assertIn('ffmpeg', d_env['tools'])
+
+        # Linux 模拟下 update_ffmpeg 仅提示 apt 并返回 0
+        self.assertEqual(ur.update_ffmpeg(self.tmp.name, platform_name='linux'), 0)
+
+        # Windows 模拟下完成校验、备份旧版与原子落盘
+        tools_dir = os.path.join(self.tmp.name, 'tools')
+        os.makedirs(tools_dir, exist_ok=True)
+        with open(os.path.join(tools_dir, 'ffmpeg.exe'), 'wb') as f:
+            f.write(b'old-ffmpeg')
+        with open(os.path.join(tools_dir, 'ffprobe.exe'), 'wb') as f:
+            f.write(b'old-ffprobe')
+
+        def fake_download(_url, dst):
+            with zipfile.ZipFile(dst, 'w') as zf:
+                zf.writestr('ffmpeg-new/bin/ffmpeg.exe', b'new-ffmpeg')
+                zf.writestr('ffmpeg-new/bin/ffprobe.exe', b'new-ffprobe')
+
+        def fake_probe(exe, _args, timeout=12):
+            if exe.lower().endswith('ffprobe.exe'):
+                return 0, 'ffprobe version 9.9.9\n'
+            return 0, 'ffmpeg version 9.9.9\nconfiguration: --enable-libass --enable-libopus\n'
+
+        with mock.patch.object(ur, '_find_busy_tool_pids', return_value=[]), \
+             mock.patch.object(ur, '_probe_full_output', side_effect=fake_probe):
+            rc = ur.update_ffmpeg(
+                self.tmp.name,
+                platform_name='win32',
+                download_fn=fake_download,
+            )
+        self.assertEqual(rc, 0)
+        with open(os.path.join(tools_dir, 'ffmpeg.exe'), 'rb') as f:
+            self.assertEqual(f.read(), b'new-ffmpeg')
+        backup_root = os.path.join(self.tmp.name, 'backups', 'tools_backup')
+        self.assertTrue(os.path.isdir(backup_root))
+        baks = os.listdir(backup_root)
+        self.assertEqual(len(baks), 1)
+        with open(os.path.join(backup_root, baks[0], 'ffmpeg.exe'), 'rb') as f:
+            self.assertEqual(f.read(), b'old-ffmpeg')
+
+        # update_pip_deps --dry-run 正常返回 0
+        with open(os.path.join(self.tmp.name, 'requirements.txt'), 'w', encoding='utf-8') as f:
+            f.write('requests\n')
+        self.assertEqual(ur.update_pip_deps(self.tmp.name, dry_run=True), 0)
+
+    def test_open_webui_linux_browser_detection(self):
+        ow = _load_open_webui()
+        with mock.patch.object(ow.sys, 'platform', 'linux'), \
+             mock.patch.object(ow.shutil, 'which', side_effect=lambda name: '/usr/bin/chromium' if name == 'chromium' else None), \
+             mock.patch.object(ow.os.path, 'isfile', side_effect=lambda p: p == '/usr/bin/chromium'):
+            self.assertEqual(ow.find_app_browser(), '/usr/bin/chromium')
+            cmd = ow.build_app_launch_cmd('http://127.0.0.1:5000/')
+            self.assertEqual(cmd, ['/usr/bin/chromium', '--app=http://127.0.0.1:5000/', '--window-size=1280,820'])
+
 
 if __name__ == '__main__':                                    # pragma: no cover
     unittest.main()

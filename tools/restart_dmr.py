@@ -193,32 +193,80 @@ def main() -> int:
         return 0
 
     # ---------------------------------------------------------------- 起
-    hr('5. 重新拉起（Start_Render.bat，守护 + 通知都在里面）')
-    bat = os.path.join(UP, 'Start_Render.bat')
-    if not os.path.exists(bat):
-        print(f'  ❌ 找不到 {bat}，无法拉起。')
-        return 1
-    try:
-        # explorer.exe 拉起是"发射后不管"：新窗口与本进程完全脱钩，
-        # 本脚本退出后守护窗口照常常驻（与 Start_DMR.bat 的做法一致）。
-        subprocess.Popen([explorer_exe(), bat],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print('  已发起，等待启动...')
-    except Exception as e:
-        print(f'  ❌ 拉起失败: {type(e).__name__}: {e}')
-        return 1
+    if sys.platform == 'win32':
+        hr('5. 重新拉起（Start_Render.bat，守护 + 通知都在里面）')
+        bat = os.path.join(UP, 'Start_Render.bat')
+        if not os.path.exists(bat):
+            print(f'  ❌ 找不到 {bat}，无法拉起。')
+            return 1
+        try:
+            # explorer.exe 拉起是"发射后不管"：新窗口与本进程完全脱钩，
+            # 本脚本退出后守护窗口照常常驻（与 Start_DMR.bat 的做法一致）。
+            subprocess.Popen([explorer_exe(), bat],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print('  已发起，等待启动...')
+        except Exception as e:
+            print(f'  ❌ 拉起失败: {type(e).__name__}: {e}')
+            return 1
 
-    ok = False
-    for i in range(max(1, VERIFY_TIMEOUT // 5)):
-        time.sleep(5)
-        n_dmr = len(st.pids_dmr())
-        n_cmd = len(st.pids_cmd())
-        if n_dmr and n_cmd:
-            print(f'    +{(i + 1) * 5}s  DMR={n_dmr} 守护={n_cmd}  ✅')
-            ok = True
-            break
-        if i % 2 == 0:
-            print(f'    +{(i + 1) * 5}s  DMR={n_dmr} 守护={n_cmd}')
+        ok = False
+        for i in range(max(1, VERIFY_TIMEOUT // 5)):
+            time.sleep(5)
+            n_dmr = len(st.pids_dmr())
+            n_cmd = len(st.pids_cmd())
+            if n_dmr and n_cmd:
+                print(f'    +{(i + 1) * 5}s  DMR={n_dmr} 守护={n_cmd}  ✅')
+                ok = True
+                break
+            if i % 2 == 0:
+                print(f'    +{(i + 1) * 5}s  DMR={n_dmr} 守护={n_cmd}')
+    else:
+        hr('5. 重新拉起（Linux/macOS：systemd 优先，否则 start.sh）')
+        used_systemd = False
+        try:
+            chk = subprocess.run(
+                ['systemctl', '--user', 'is-enabled', 'danmakurepo'],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if chk.returncode == 0:
+                subprocess.run(['systemctl', '--user', 'restart', 'danmakurepo'], check=True, timeout=30)
+                print('  已通过 systemctl --user restart danmakurepo 拉起。')
+                used_systemd = True
+        except Exception:
+            used_systemd = False
+
+        if not used_systemd:
+            start_sh = os.path.join(UP, 'start.sh')
+            if not os.path.exists(start_sh):
+                print(f'  ❌ 找不到 {start_sh}，无法拉起。')
+                return 1
+            try:
+                subprocess.Popen(
+                    ['sh', start_sh, '--quiet'],
+                    cwd=UP,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                print('  已通过 start.sh 后台拉起，等待启动...')
+            except Exception as e:
+                print(f'  ❌ 拉起失败: {type(e).__name__}: {e}')
+                return 1
+
+        ok = False
+        for i in range(max(1, VERIFY_TIMEOUT // 5)):
+            time.sleep(5)
+            n_dmr = len(st.pids_dmr())
+            if n_dmr:
+                print(f'    +{(i + 1) * 5}s  DMR={n_dmr}  ✅')
+                ok = True
+                break
+            if i % 2 == 0:
+                print(f'    +{(i + 1) * 5}s  DMR={n_dmr}')
 
     hr('6. 最终状态')
     st.show_state('重启后')

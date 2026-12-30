@@ -5,6 +5,8 @@
     function bind(opts) {
         opts = opts || {};
         var bar = byId(opts.barId);
+        var dirBar = byId(opts.dirBarId);
+        var dirHint = byId(opts.dirHintId);
         var wrap = byId(opts.outputWrapId);
         var titleEl = byId(opts.outputTitleId);
         var outEl = byId(opts.outputId);
@@ -46,6 +48,7 @@
                         if (titleEl) {
                             titleEl.textContent = label + ' · ' + tag + (j.truncated ? '（输出已截断）' : '');
                         }
+                        if (typeof opts.onDone === 'function') opts.onDone(j);
                     }
                 })
                 .catch(function (e) {
@@ -129,6 +132,10 @@
             bar.addEventListener('click', function (ev) {
                 var opsEl = ev.target.closest('[data-ops]');
                 if (opsEl) {
+                    var confirmMsg = opsEl.getAttribute('data-confirm');
+                    if (confirmMsg && !window.confirm(confirmMsg)) {
+                        return;
+                    }
                     runTool(opsEl.getAttribute('data-ops'), (opsEl.getAttribute('data-label') || opsEl.textContent || '').trim());
                     return;
                 }
@@ -138,6 +145,37 @@
                     if (act === 'restart') doRestart();
                     else if (act === 'stop') doStop();
                 }
+            });
+        }
+        if (dirBar) {
+            dirBar.addEventListener('click', function (ev) {
+                var btn = ev.target.closest('[data-open-dir]');
+                if (!btn) return;
+                var key = btn.getAttribute('data-open-dir');
+                if (dirHint) {
+                    dirHint.style.display = 'inline';
+                    dirHint.textContent = '正在打开…';
+                }
+                fetch('/api/ops/open_dir', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ key: key })
+                })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (dirHint) {
+                            dirHint.style.display = 'inline';
+                            dirHint.textContent = (d.ok ? (d.opened ? '✅ ' : 'ℹ️ ') : '❌ ') + (d.message || '');
+                            dirHint.style.color = d.ok ? (d.opened ? '#34d399' : '#93c5fd') : '#f87171';
+                        }
+                    })
+                    .catch(function (e) {
+                        if (dirHint) {
+                            dirHint.style.display = 'inline';
+                            dirHint.textContent = '❌ 请求失败：' + e;
+                            dirHint.style.color = '#f87171';
+                        }
+                    });
             });
         }
         if (btnRestart) btnRestart.addEventListener('click', doRestart);

@@ -311,6 +311,37 @@
     </div>
 </div>
 
+<div class="card">
+    <div class="card-head">
+        <h2 class="sec-title">
+            <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            运行环境与组件更新
+        </h2>
+        <button type="button" class="btn-secondary btn-sm btn-with-ico" id="btn-env-refresh"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新检测</button>
+    </div>
+    <div class="rt-grid">
+        <div class="rt-item"><span class="rt-k">Python 解释器</span><span class="rt-v" id="env-py">检测中…</span><span class="env-path" id="env-py-path"></span></div>
+        <div class="rt-item"><span class="rt-k">FFmpeg</span><span class="rt-v" id="env-ffmpeg">检测中…</span><span class="env-path" id="env-ffmpeg-path"></span></div>
+        <div class="rt-item"><span class="rt-k">FFprobe</span><span class="rt-v" id="env-ffprobe">检测中…</span><span class="env-path" id="env-ffprobe-path"></span></div>
+        <div class="rt-item"><span class="rt-k">Rclone</span><span class="rt-v" id="env-rclone">检测中…</span><span class="env-path" id="env-rclone-path"></span></div>
+    </div>
+    <div class="ops-bar" id="env-ops-bar" style="margin-top:14px;">
+        <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="update_ffmpeg" data-label="更新 FFmpeg" data-confirm="确定检查并更新 FFmpeg 到项目 tools/ 目录吗？&#10;&#10;· 会自动验证包含 libass 与 libopus 并备份旧版&#10;· 录制/渲染占用时会安全中止&#10;· Linux/Kubuntu 下仅输出 apt 更新命令"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>更新 FFmpeg</button>
+        <button type="button" class="btn-secondary btn-sm btn-with-ico" data-ops="update_deps" data-label="更新 Python 依赖" data-confirm="确定升级 requirements.txt 中的 Python 依赖包（pip）吗？&#10;&#10;· 不会替换 Python 解释器主版本&#10;· 更新完成后请点击「重启 DMR 生效」"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>更新 Python 依赖 (pip)</button>
+    </div>
+    <p class="hint" style="margin:10px 0 0;">
+        Python 解释器主版本不支持运行中自升级（建议保持 <code>3.9 ~ 3.13</code>，换主版本需重建 <code>.venv</code>）；FFmpeg 与 pip 依赖更新完成后点上方「重启 DMR 生效」。
+    </p>
+    <div id="env-ops-wrap" class="ops-output-wrap" style="display:none;">
+        <div class="ops-output-head">
+            <span id="env-ops-title">输出</span>
+            <button type="button" class="btn-secondary btn-sm" id="env-ops-close">收起</button>
+        </div>
+        <pre id="env-ops-output" class="ops-output"></pre>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='ops_ui.js') }}"></script>
 <script>
 (function () {
     function $(id) { return document.getElementById(id); }
@@ -446,6 +477,43 @@
             })
             .catch(function (e) { msg.textContent = '❌ 请求失败：' + e; });
     });
+
+    function loadEnv(force) {
+        var url = '/api/runtime/env' + (force ? '?refresh=1' : '');
+        fetch(url, { cache: 'no-store' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (!d || !d.ok) return;
+                var py = d.python || {};
+                var pyEl = $('env-py');
+                if (pyEl) pyEl.textContent = (py.version || '未知') + '（兼容 ' + (py.recommended_range || '3.9~3.13') + '）';
+                var pyPath = $('env-py-path');
+                if (pyPath) pyPath.textContent = py.executable || '';
+                var tools = d.tools || {};
+                ['ffmpeg', 'ffprobe', 'rclone'].forEach(function (k) {
+                    var item = tools[k] || {};
+                    var vEl = $('env-' + k);
+                    var pEl = $('env-' + k + '-path');
+                    if (vEl) vEl.textContent = item.found ? (item.version || '已安装') : '未找到';
+                    if (pEl) pEl.textContent = item.path ? ((item.in_project_tools ? '[tools/] ' : '') + item.path) : '';
+                });
+            })
+            .catch(function () {});
+    }
+
+    var envRefBtn = $('btn-env-refresh');
+    if (envRefBtn) envRefBtn.addEventListener('click', function () { loadEnv(true); });
+    if (window.DmrOps) {
+        window.DmrOps.bind({
+            barId: 'env-ops-bar',
+            outputWrapId: 'env-ops-wrap',
+            outputTitleId: 'env-ops-title',
+            outputId: 'env-ops-output',
+            closeId: 'env-ops-close',
+            onDone: function () { loadEnv(true); }
+        });
+    }
+    loadEnv(false);
 })();
 </script>
 {% endblock %}

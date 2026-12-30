@@ -677,6 +677,46 @@ class WebApi:
             res = get_ops_runner().start(tool)
             return res, (200 if res.get('ok') else 400)
 
+        _env_cache = {'ts': 0.0, 'data': None}
+
+        def _is_local_desktop_request() -> bool:
+            if request.remote_addr not in ('127.0.0.1', '::1', 'localhost'):
+                return False
+            if request.headers.get('X-Forwarded-For') or request.headers.get('Tailscale-User-Login'):
+                return False
+            return True
+
+        @app.route('/api/ops/open_dir', methods=['POST'])
+        @self.login_required
+        def ops_open_dir_api():
+            from .ops_runner import open_project_dir
+            payload = request.get_json(silent=True) or {}
+            key = str(payload.get('key') or '').strip()
+            res = open_project_dir(key, root=ROOT, is_local=_is_local_desktop_request())
+            return res, (200 if res.get('ok') else 400)
+
+        @app.route('/api/runtime/env')
+        @self.login_required
+        def runtime_env_api():
+            force = str(request.args.get('refresh') or '') == '1'
+            now = time.time()
+            if not force and _env_cache['data'] is not None and (now - _env_cache['ts']) < 30.0:
+                return _env_cache['data']
+            try:
+                import importlib.util
+                mod_path = os.path.join(ROOT, 'tools', 'update_runtime.py')
+                spec = importlib.util.spec_from_file_location('_dmr_update_runtime', mod_path)
+                if not spec or not spec.loader:
+                    return {'ok': False, 'message': '找不到 tools/update_runtime.py'}, 500
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                data = mod.collect_runtime_env(ROOT, refresh=force)
+                _env_cache['ts'] = now
+                _env_cache['data'] = data
+                return data
+            except Exception as e:
+                return {'ok': False, 'message': f'检测运行环境失败：{e}'}, 500
+
         @app.route('/api/ops/job/<job_id>')
         @self.login_required
         def ops_job_api(job_id):
@@ -695,7 +735,7 @@ class WebApi:
             if request.method == 'POST':
                 try:
                     save_global_settings(global_path, request.form)
-                    flash('全局设置已保存（已自动备份并保留原注释）。点击右上角「重启 DMR」使设置生效。', 'success')
+                    flash('全局设置已保存（已自动备份并保留原注释）。点击下方「重启 DMR 生效」使设置生效。', 'success')
                 except ValueError as e:
                     flash(str(e), 'error')
                 except Exception as e:

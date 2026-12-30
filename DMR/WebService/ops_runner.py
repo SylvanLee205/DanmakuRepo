@@ -13,11 +13,97 @@ import threading
 import time
 import uuid
 
-from DMR.paths import ROOT
+from DMR.paths import ROOT, danmaku_root, source_root
 
 MAX_OUTPUT_BYTES = 200 * 1024
 MAX_JOBS = 20
 DEFAULT_TIMEOUT = 180
+
+OPEN_DIRS: dict[str, str] = {
+    'root': '项目根目录',
+    'raw_video': '原视频目录',
+    'dm_video': '弹幕版目录',
+    'configs': '配置目录 (configs)',
+}
+
+
+def resolve_project_dir(dir_key: str, root: str = ROOT, *, create_dm: bool = True) -> tuple[str, str] | None:
+    """将白名单键解析为 ``(label, abs_path)``；非法键返回 None。"""
+    label = OPEN_DIRS.get(dir_key)
+    if label is None:
+        return None
+    if dir_key == 'root':
+        target = os.path.abspath(root)
+    elif dir_key == 'raw_video':
+        target = source_root(root)
+    elif dir_key == 'dm_video':
+        target = danmaku_root(root, create=create_dm)
+    elif dir_key == 'configs':
+        target = os.path.join(os.path.abspath(root), 'configs')
+    else:
+        return None
+    return label, os.path.abspath(target)
+
+
+def open_project_dir(
+    dir_key: str,
+    *,
+    root: str = ROOT,
+    is_local: bool = True,
+    platform_name: str | None = None,
+    opener=None,
+) -> dict:
+    """打开白名单内的项目目录；远程访问仅回显路径不弹宿主机窗口。"""
+    resolved = resolve_project_dir(dir_key, root=root, create_dm=True)
+    if resolved is None:
+        return {'ok': False, 'message': f'不支持的目录：{dir_key}'}
+    label, target = resolved
+    if not os.path.isdir(target):
+        return {'ok': False, 'key': dir_key, 'label': label, 'path': target, 'message': f'目录不存在：{target}'}
+
+    if not is_local:
+        return {
+            'ok': True,
+            'opened': False,
+            'key': dir_key,
+            'label': label,
+            'path': target,
+            'message': f'远程访问不弹出宿主机窗口，{label}：{target}',
+        }
+
+    plat = platform_name if platform_name is not None else sys.platform
+    try:
+        if opener is not None:
+            opener(target)
+        elif plat == 'win32':
+            os.startfile(target)  # type: ignore[attr-defined]
+        elif plat == 'darwin':
+            subprocess.Popen(['open', target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(
+                ['xdg-open', target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+    except Exception as e:                                       # noqa: BLE001
+        return {
+            'ok': False,
+            'opened': False,
+            'key': dir_key,
+            'label': label,
+            'path': target,
+            'message': f'打开{label}失败：{e}',
+        }
+    return {
+        'ok': True,
+        'opened': True,
+        'key': dir_key,
+        'label': label,
+        'path': target,
+        'message': f'已打开{label}：{target}',
+    }
+
 
 OPS_TOOLS: dict[str, dict] = {
     'doctor': {
@@ -49,6 +135,20 @@ OPS_TOOLS: dict[str, dict] = {
         'script': os.path.join('tools', 'push_all.py'),
         'args': ['--apply'],
         'use_proxy': True,
+    },
+    'update_ffmpeg': {
+        'label': '更新 FFmpeg',
+        'script': os.path.join('tools', 'update_runtime.py'),
+        'args': ['--update-ffmpeg'],
+        'use_proxy': True,
+        'timeout': 300,
+    },
+    'update_deps': {
+        'label': '更新 Python 依赖',
+        'script': os.path.join('tools', 'update_runtime.py'),
+        'args': ['--update-deps'],
+        'use_proxy': True,
+        'timeout': 300,
     },
 }
 
@@ -107,16 +207,25 @@ class OpsRunner:
             }
             self._jobs[job_id] = job
 
+        job_timeout = int(spec.get('timeout') or self.timeout)
         th = threading.Thread(
             target=self._run_worker,
-            args=(job_id, script_path, list(spec['args']), bool(spec['use_proxy'])),
+            args=(job_id, script_path, list(spec['args']), bool(spec['use_proxy']), job_timeout),
             name=f'ops-{tool_key}-{job_id}',
             daemon=True,
         )
         th.start()
         return {'ok': True, 'job_id': job_id, 'tool': tool_key, 'label': spec['label']}
 
-    def _run_worker(self, job_id: str, script_path: str, args: list[str], use_proxy: bool) -> None:
+    def _run_worker(
+        self,
+        job_id: str,
+        script_path: str,
+        args: list[str],
+        use_proxy: bool,
+        timeout_sec: int | None = None,
+    ) -> None:
+        effective_timeout = int(timeout_sec or self.timeout)
         env = os.environ.copy()
         env['PYTHONIOENCODING'] = 'utf-8'
         env['PYTHONUTF8'] = '1'
@@ -140,7 +249,7 @@ class OpsRunner:
                 stderr=subprocess.STDOUT,
                 creationflags=flags,
             )
-            deadline = time.monotonic() + self.timeout
+            deadline = time.monotonic() + effective_timeout
 
             def _reader():
                 nonlocal truncated
@@ -168,7 +277,7 @@ class OpsRunner:
                         proc.kill()
                     except OSError:
                         pass
-                    buf.extend(f'\n[超时] 超过 {self.timeout}s，已终止执行。\n'.encode('utf-8'))
+                    buf.extend(f'\n[超时] 超过 {effective_timeout}s，已终止执行。\n'.encode('utf-8'))
                     exit_code = -1
                     break
                 time.sleep(0.2)

@@ -1775,6 +1775,27 @@ button.mini {
 .ops-fold summary:hover {
     color: var(--text-color);
 }
+.dir-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border-color);
+}
+.dir-label {
+    font-size: 0.84em;
+    color: var(--text-muted);
+    margin-right: 2px;
+}
+.env-path {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.76em;
+    color: var(--text-dim);
+    word-break: break-all;
+}
 .tasks-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
