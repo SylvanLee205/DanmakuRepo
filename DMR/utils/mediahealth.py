@@ -24,6 +24,10 @@ import threading
 
 _RE_MB_ERROR = re.compile(r'error while decoding MB')
 _RE_CONCEAL = re.compile(r'concealing (\d+) DC')
+
+
+class UnrecoverableSourceError(RuntimeError):
+    """源视频经体检确认为不可恢复损坏，应跳过渲染并转入延迟清理。"""
 # 1088x1920 竖屏的宏块总数 ≈ 68×120 = 8160
 _MACROBLOCKS_PER_FRAME = 8160
 

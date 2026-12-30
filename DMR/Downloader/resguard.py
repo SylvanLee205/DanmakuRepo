@@ -65,6 +65,10 @@ class SegmentSwitch(RuntimeError):
     """
 
 
+class BadStreamError(RuntimeError):
+    """录制期体检判定当前流严重损坏（如大量宏块错误），需退避重连并二次复核。"""
+
+
 class RecordGuard:
     """录制期守护。两个检测器共用一条"当前分段"的游标。
 

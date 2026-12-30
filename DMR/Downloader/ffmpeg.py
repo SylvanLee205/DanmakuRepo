@@ -9,7 +9,7 @@ import logging
 from os.path import *
 
 from DMR.utils import *
-from .resguard import RecordGuard, SegmentSwitch
+from .resguard import BadStreamError, RecordGuard, SegmentSwitch
 
 # 监控线程与主循环共用的行缓冲容量：既限制"待处理行"的积压，也限制"日志尾"的行数。
 # 主循环每次只取一行，若子进程输出速率高于消费速率，无界缓冲会持续膨胀
@@ -259,6 +259,7 @@ class FFmpegDownloader():
                 if self.thisfile:
                     self.segment_callback(self.thisfile)
                 self.thisfile = fname
+                self.last_bad_stream_reason = ''
                 # 新分段开始写入 —— 立即上报，使中途被杀时该文件有记录
                 if self.inprogress_callback:
                     self.inprogress_callback(fname)
@@ -294,6 +295,7 @@ class FFmpegDownloader():
         self.start_time = datetime.now().timestamp()
         self._timer_cnt = 1
         self.thisfile = None
+        self.last_bad_stream_reason = ''
         self.guard.on_segment('')       # 清游标，等 'Opening' 行带来新分段
 
         ffmpeg_low_speed = 0
@@ -327,6 +329,10 @@ class FFmpegDownloader():
                 if self.guard.last_kind == 'resolution':
                     # 换档是正常现象（平台调清晰度），用子类让上层别报成"出错"
                     raise SegmentSwitch(_guard_reason)
+                if self.guard.last_kind == 'health':
+                    self.last_bad_stream_reason = _guard_reason
+                    self.logger.warning(_guard_reason)
+                    raise BadStreamError(_guard_reason)
                 self.logger.warning(_guard_reason)
                 raise RuntimeError(_guard_reason)
 
@@ -378,12 +384,5 @@ class FFmpegDownloader():
                 except Exception:
                     pass
             time.sleep(1)
-            # 体检判坏的流也照常登记：文件留在磁盘上可人工核对，状态库也有记录
-            # 可追溯（渲染端 _source_health_gate 会再拦一次，不会产出成品）。
-            # 这里只把原因写清楚，避免日志里"凭空少了一段"。
-            if getattr(self.guard, 'last_kind', '') == 'health':
-                self.logger.warning(
-                    f'{self.taskname}: 本段已判定为坏流，仍登记为分段（文件保留、'
-                    f'不参与成品），供人工核对。')
             self.segment_callback(self.thisfile)
         self.logger.debug('ffmpeg downloader stoped.')

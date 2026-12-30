@@ -365,27 +365,39 @@ def chk_tasks():
 
 
 def chk_notify():
-    """检查通知服务能不能连上（真的发一条太吵，只测 TCP 443）。
+    """检查通知服务能不能连上（真的发一条太吵，只测 TCP 端口）。
 
-    主机名从 DMR.notify 实际用的端点里取（不再硬编码 uid），
-    没配 key 时只提示"未配置凭据"，不做网络检查。
+    优先检查 Bark，未配置 Bark 时检查 Server酱³；
+    都没配时只提示"未配置凭据"，不做网络检查。
     """
     import socket
+    from urllib.parse import urlparse
     try:
-        from DMR.notify import API_URLS
+        import DMR.notify as _notify_mod
+        bark_url = getattr(_notify_mod, 'BARK_URL', '')
+        api_urls = getattr(_notify_mod, 'API_URLS', [])
     except Exception:
-        API_URLS = []
-    if not API_URLS:
+        bark_url = ''
+        api_urls = []
+
+    if bark_url:
+        label, target_url = 'Bark', bark_url
+    elif api_urls:
+        label, target_url = 'Server酱³', api_urls[0]
+    else:
         add(WARN, '未配置通知凭据',
-            'Server酱³ key 未设置，开播通知发不出去',
-            '设环境变量 DMR_SCT_KEY，或写 configs/global.yml 的 notify.sct_key')
+            'Bark 与 Server酱³ 均未设置，开播通知发不出去',
+            '设环境变量 DMR_BARK_URL（或 configs/global.yml 的 notify.bark_url），或 DMR_SCT_KEY')
         return
-    host = API_URLS[0].split('/')[2]
+
+    parsed = urlparse(target_url)
+    host = parsed.hostname or parsed.netloc
+    port = parsed.port or (80 if parsed.scheme == 'http' else 443)
     try:
-        with socket.create_connection((host, 443), timeout=8):
-            add(OK, '通知服务连通', f'{host}:443 可达')
+        with socket.create_connection((host, port), timeout=8):
+            add(OK, '通知服务连通', f'{label} ({host}:{port}) 可达')
     except Exception as e:
-        add(WARN, '通知服务连不上', f'{host}:443 — {e}',
+        add(WARN, '通知服务连不上', f'{label} ({host}:{port}) — {e}',
             '开播通知会发不出去。检查网络 / 代理 / hosts')
 
 

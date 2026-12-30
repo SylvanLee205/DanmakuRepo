@@ -9,6 +9,7 @@ from os.path import join, exists, basename
 from typing import Tuple
 
 from DMR.utils import VideoInfo, DateTimeEncoder, DateTimeDecoder, uuid, PipeMessage, FFprobe
+from DMR.utils.mediahealth import UnrecoverableSourceError
 
 
 class Render():
@@ -330,6 +331,27 @@ class Render():
                     dtype=str(type(desc)),
                     data=desc,
                 )
+            elif status == 'unrecoverable':
+                # 不可恢复坏源不进 failed_tasks，避免污染 WebUI 失败列表；
+                # 若旧清单里已有同源失败记录，一并清掉。
+                key = self._video_key(task)
+                if key:
+                    removed = False
+                    for old_uuid, old_task in list(self.failed_tasks.items()):
+                        if self._video_key(old_task) == key:
+                            self.failed_tasks.pop(old_uuid, None)
+                            removed = True
+                    if removed:
+                        self.save_failed_tasks()
+                src_name = basename(getattr(task.get('video'), 'path', '') or '')
+                self._pipeSend(
+                    event='unrecoverable',
+                    msg=f"源视频损坏已跳过渲染（{src_name}）: {desc}",
+                    target=task['source'],
+                    request_id=task['request_id'],
+                    dtype='str',
+                    data=str(desc),
+                )
             else:
                 # 同一源视频现在成功了，之前的失败记录就过期了。
                 # 场景：重启时由 reconciler 补派的分段走的是**新 uuid**，
@@ -395,6 +417,9 @@ class Render():
         except KeyboardInterrupt:
             if target_render is not None:
                 target_render.stop()
+        except UnrecoverableSourceError as e:
+            self.logger.warning(str(e))
+            self._gather(task, 'unrecoverable', desc=e)
         except Exception as e:
             self.logger.exception(e)
             self._gather(task, 'error', desc=e)

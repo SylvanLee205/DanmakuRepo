@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
 from os.path import join,exists,splitext,basename
 from datetime import datetime
 from DMR.Downloader.Danmaku import DanmakuDownloader
-from DMR.Downloader.resguard import SegmentSwitch
+from DMR.Downloader.resguard import BadStreamError, SegmentSwitch
 from DMR.LiveAPI import *
 from DMR.LiveAPI.BaseAPI import RadioOnlyStreamError
 from DMR.state import ArtifactKind, encode_video_info, make_artifact_key
@@ -152,19 +152,23 @@ class StreamDownloadTask():
         if self.state_repo is None:
             return
         try:
+            _bad_reason = getattr(video_info, 'unrecoverable_reason', None)
+            _state = 'skipped' if _bad_reason else 'recorded'
+            _extra = {'last_error': _bad_reason} if _bad_reason else {}
             self.state_repo.upsert_artifact(
                 artifact_id=make_artifact_key(self.sess_id, ArtifactKind.SOURCE,
                                               video_info.segment_id),
                 session_id=self.sess_id,
                 segment_idx=video_info.segment_id,
                 kind=ArtifactKind.SOURCE,
-                state='recorded',
+                state=_state,
                 path=video_info.path,
                 danmaku_path=video_info.dm_file_id,
                 size=video_info.size,
                 duration=video_info.duration,
                 resolution=video_info.resolution,
                 video_info=encode_video_info(video_info),
+                **_extra,
             )
             self.state_repo.touch_session(self.sess_id)
             self.logger.debug(f'已登记分段 {video_info.segment_id}：{video_info.path}')
@@ -393,6 +397,42 @@ class StreamDownloadTask():
             self.segment_start_time = datetime.now()
             return
 
+        _dl = getattr(self, 'downloader', None)
+        _bad_reason = getattr(_dl, 'last_bad_stream_reason', '') if _dl is not None else ''
+        if _dl is not None and _bad_reason:
+            _dl.last_bad_stream_reason = ''
+        if _bad_reason and newfile and exists(newfile):
+            try:
+                from DMR.utils.mediahealth import (
+                    describe as _describe_health,
+                    is_bad_full as _is_bad_full,
+                    probe_full_decode_errors as _probe_full,
+                )
+                _ffmpeg_exe = (
+                    getattr(_dl, 'ffmpeg', None)
+                    or getattr(getattr(_dl, 'guard', None), 'ffmpeg', None)
+                )
+                if _ffmpeg_exe:
+                    _full = _probe_full(_ffmpeg_exe, newfile, timeout=120)
+                    if not _full.get('error') and _is_bad_full(_full):
+                        _detail = _describe_health(_full)
+                        video_info.unrecoverable_reason = f'坏流二次复核确认（{_detail}）'
+                        self.logger.warning(
+                            f'{self.taskname}: {basename(str(newfile))} 二次复核确认为不可恢复坏流'
+                            f'（{_detail}），跳过渲染并转入延迟清理。'
+                        )
+                    else:
+                        self.logger.info(
+                            f'{self.taskname}: {basename(str(newfile))} 录制期曾报坏流，'
+                            f'但整片顺序复核未超阈值（{_describe_health(_full)}），交由渲染端常规体检兜底。'
+                        )
+                else:
+                    self.logger.info(
+                        f'{self.taskname}: 未找到 ffmpeg 执行路径，跳过录制期坏流二次复核，交由渲染端兜底。'
+                    )
+            except Exception as _e:                              # noqa: BLE001
+                self.logger.warning(f'{self.taskname}: 坏流二次复核异常（交由渲染端兜底）: {_e}')
+
         self._pipeSend(event='livesegment', msg=f'视频分段 {basename(str(newfile))} 录制完成.', target=f'replay/{self.taskname}', dtype='VideoInfo', data=video_info)
         # 登记到状态库：文件已封闭，可以安全记录
         self._record_segment(video_info)
@@ -613,9 +653,15 @@ class StreamDownloadTask():
         except Exception:
             return str(exc)[:maxlen]
 
-    def _describe_retry(self, restart_cnt: int, step, max_iv, last_secs: float) -> str:
+    def _describe_retry(self, restart_cnt: int, step, max_iv, last_secs: float,
+                        is_bad_stream: bool = False) -> str:
         """生成"接下来怎么重试"的一句话（供日志用）。"""
         try:
+            if is_bad_stream:
+                _step = max(20.0, float(step or 0))
+                _max = max(20.0, float(max_iv or 0))
+                wait = min(_step * (restart_cnt + 1), _max)
+                return f'{wait:.0f} 秒后重连（第 {restart_cnt + 1} 次）'
             if last_secs >= 60:
                 return '立即重连'
             wait = min(0 + step * restart_cnt, max_iv)
@@ -796,23 +842,27 @@ class StreamDownloadTask():
                     # 打进控制台（几百字符），一次断流刷满屏幕。这里：
                     #   · 控制台/事件：脱敏 + 截断的一行摘要
                     #   · 日志文件：保留完整异常（排查仍可看全文）
+                    _is_bad_stream = isinstance(e, BadStreamError)
                     _brief = self._brief_stream_error(e)
                     self.logger.warning(
                         f'{self.taskname}: 流中断（本次录到 {_attempt_secs:.0f} 秒），'
-                        f'{self._describe_retry(restart_cnt, restart_interval_step, restart_interval_max, _attempt_secs)}'
+                        f'{self._describe_retry(restart_cnt, restart_interval_step, restart_interval_max, _attempt_secs, is_bad_stream=_is_bad_stream)}'
                         f' —— {_brief}')
                     self.logger.debug('完整异常：', exc_info=True)
                     self.stop_once()
                     self._pipeSend('liveerror', f'录制过程出错:{_brief}',
                                    dtype='Exception', data=e)
-                    # ── 智能退避（2026-10-16）──────────────────────────
-                    # 原逻辑：0s → 10s → 60s → 60s...（固定递增）
-                    # 新逻辑：如果上一次**录到了足够长的内容**（>=60 秒），
-                    #         说明流本身是健康的，只是被抖断 —— 立即重连，
-                    #         不浪费退避时间；
-                    #         如果一再快速失败（<60 秒），才逐级退避，
-                    #         避免短时间内反复请求 GetStreamURL 触发抖音风控。
-                    if _attempt_secs >= 60:
+                    # ── 智能退避（2026-10-16；2026-12-30 补坏流退避）──────
+                    # · 坏流（BadStreamError）往往需要 75~90s 才检出，不能按
+                    #   ">=60s=健康流"做 0 秒重连，否则会连撞同一台坏 CDN 节点；
+                    #   改为 20s → 40s → 60s 递增退避。
+                    # · 普通健康流被抖断（>=60s）仍立即重连，快速失败则逐级退避。
+                    if _is_bad_stream:
+                        _step = max(20.0, float(restart_interval_step or 0))
+                        _max = max(20.0, float(restart_interval_max or 0))
+                        _wait = min(_step * (restart_cnt + 1), _max)
+                        restart_cnt += 1
+                    elif _attempt_secs >= 60:
                         _wait = 0
                         restart_cnt = 0      # 健康流：重置计数
                     else:

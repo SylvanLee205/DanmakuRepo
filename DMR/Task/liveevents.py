@@ -138,6 +138,7 @@ class LiveEvents(BaseEvents):
             # _check_for_clean 的“wait 非空不清理”防线永远挡着，
             # 且状态永远停在 rendering/uploading。
             'render/error': self.onTaskError,
+            'render/unrecoverable': self.onRenderUnrecoverable,
             'uploader/end': self.onUploadEnd,
             'uploader/error': self.onTaskError,
             'cleaner/end': self.defaultEvent,
@@ -1124,6 +1125,95 @@ class LiveEvents(BaseEvents):
             }
         )
     
+    def _schedule_bad_source_clean(self, group_id, idx: int, video, reason: str) -> list:
+        """将已确认不可恢复的坏源排入延迟清理队列（默认 24 小时），绝不清理弹幕版。"""
+        if video is None or not getattr(video, 'path', None):
+            return []
+        try:
+            from ..Cleaner import is_dm_video_path
+            if is_dm_video_path(video.path):
+                self.logger.error(f'{self.name}: 拒绝把弹幕版排入坏源清理: {video.path}')
+                return []
+        except Exception:
+            if DM_MARK in os.path.basename(video.path):
+                self.logger.error(f'{self.name}: 拒绝把弹幕版排入坏源清理: {video.path}')
+                return []
+
+        if not self.config['common_event_args'].get('auto_clean'):
+            self.logger.info(
+                f'{self.name}: auto_clean 已关闭，坏源 {os.path.basename(video.path)} 暂不自动清理。'
+            )
+            return []
+
+        delay = 86400
+        clean_args = (self.config.get('clean_args') or {}).get('dm_video') or []
+        for rule in clean_args:
+            if isinstance(rule, dict) and rule.get('method') == 'delete':
+                try:
+                    d = float(rule.get('delay') or 0)
+                except (TypeError, ValueError):
+                    d = 0
+                if d > 0:
+                    delay = int(d)
+                    break
+
+        clean_msg = PipeMessage(
+            source=self.name,
+            target='cleaner',
+            event='newtask',
+            request_id=uuid(),
+            data={
+                'taskname': self.name,
+                'files': [video],
+                'method': 'delete',
+                'delay': delay,
+                'args': {'method': 'delete', 'delay': delay},
+            },
+        )
+        group = self.state_dict.get(group_id) or []
+        if 0 <= idx < len(group) and 'src_video' in group[idx]:
+            group[idx]['src_video']['status'] = 'cleaned'
+        seg_no = self._seg_no(group_id, 'src_video', idx)
+        self._sync_artifact(
+            group_id, 'src_video', seg_no,
+            path=video, state=ArtifactState.CLEANED,
+            last_error=str(reason or '')[:500],
+        )
+        self.logger.warning(
+            f'{self.name}: 坏源 {os.path.basename(video.path)} 已排入 '
+            f'{delay / 3600:.1f} 小时延迟清理队列（原因：{str(reason or "")[:120]}）。'
+        )
+        return [clean_msg]
+
+    def onRenderUnrecoverable(self, message: PipeMessage):
+        """渲染端体检确认坏源不可恢复：标 skipped（不进失败队列）并排入延迟清理。"""
+        self.logger.warning(f'{self.name}: {message.msg}')
+        request_id = message.request_id
+        ret_msgs = []
+        matched = []
+        if request_id is not None:
+            for group_id, states in list(self.state_dict.items()):
+                for idx, video_state in enumerate(states):
+                    for vtype, info in video_state.items():
+                        if request_id not in (info.get('wait') or []):
+                            continue
+                        info['wait'].remove(request_id)
+                        if not info.get('wait') and info.get('status') in ('rendering', 'uploading'):
+                            info['status'] = 'skipped'
+                            matched.append((group_id, idx, vtype))
+
+        reason = str(message.msg or message.data or '')[:500]
+        for group_id, idx, vtype in matched:
+            seg_no = self._seg_no(group_id, vtype, idx)
+            self._sync_artifact(
+                group_id, vtype, seg_no,
+                state=ArtifactState.SKIPPED, last_error=reason,
+            )
+            group = self.state_dict.get(group_id) or []
+            src_video = (group[idx].get('src_video') or {}).get('file') if 0 <= idx < len(group) else None
+            ret_msgs += self._schedule_bad_source_clean(group_id, idx, src_video, reason)
+        return ret_msgs
+
     def onLiveSegment(self, message:PipeMessage):
         self.logger.log(PROGRESS, f'{self.name}: {message.msg}')
         video:VideoInfo = message.data
@@ -1137,6 +1227,23 @@ class LiveEvents(BaseEvents):
             self.state_dict[video.group_id].append(video_state)
         else:
             self.state_dict[video.group_id] = [video_state]
+
+        bad_reason = getattr(video, 'unrecoverable_reason', None)
+        if bad_reason:
+            seg_idx = len(self.state_dict[video.group_id]) - 1
+            self.state_dict[video.group_id][seg_idx]['src_video'].update({
+                'status': 'skipped', 'file': video, 'segment_id': _sid,
+            })
+            self.state_dict[video.group_id][seg_idx]['dm_video']['status'] = 'skipped'
+            self._sync_artifact(
+                video.group_id, 'src_video', video.segment_id,
+                path=video, state=ArtifactState.SKIPPED, last_error=str(bad_reason)[:500],
+            )
+            self._sync_artifact(
+                video.group_id, 'dm_video', video.segment_id,
+                state=ArtifactState.SKIPPED, last_error=str(bad_reason)[:500],
+            )
+            return self._schedule_bad_source_clean(video.group_id, seg_idx, video, str(bad_reason))
 
         # 分段已落盘：把源视频登记为 RECORDED（并补上弹幕附属文件）。
         # 下载器通常已登记过，这里是幂等补充（例如虚拟下载/视频下载等不经过下载器分段的路径）。

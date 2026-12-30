@@ -159,6 +159,7 @@ def settle_nochange(cwd, remote, local_branch, remote_branch):
 #: 不允许进公开仓库的敏感模式。命中即要求显式 --allow-sensitive。
 SENSITIVE_PATTERNS = [
     (re.compile(r'sctp[A-Za-z0-9]{12,}'), 'Server酱 key'),
+    (re.compile(r'https?://api\.day\.app/[A-Za-z0-9]{16,}'), 'Bark 推送 URL'),
     (re.compile(r'https?://100\.(?:1?\d?\d|2[0-4]\d|25[0-5])\.\d{1,3}\.\d{1,3}'),
      'Tailscale IP'),
     (re.compile(r'live\.douyin\.com/\d{4,}'), '抖音房间号'),

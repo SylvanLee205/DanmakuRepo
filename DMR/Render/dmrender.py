@@ -9,6 +9,7 @@ from .baserender import BaseRender
 from .ffmpeg import RawFFmpegRender
 from os.path import exists, splitext
 from DMR.utils import *
+from DMR.utils.mediahealth import UnrecoverableSourceError
 from DMR.utils.mediahealth import describe as describe_health
 from DMR.utils.mediahealth import is_bad as health_is_bad
 from DMR.utils.mediahealth import is_bad_full as health_is_bad_full
@@ -331,7 +332,7 @@ class DmRender(BaseRender):
                 self._health_cache.clear()
             self._health_cache[video] = (stamp, ok, detail)
         if not ok:
-            raise RuntimeError(f'源视频解码异常，跳过渲染：{detail}（{video}）')
+            raise UnrecoverableSourceError(f'源视频解码异常，跳过渲染：{detail}（{video}）')
 
     def _probe_source_health(self, video: str):
         head = probe_decode_errors(self.ffmpeg, video, seconds=HEALTH_HEAD_SECONDS,
