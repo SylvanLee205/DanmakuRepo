@@ -13,6 +13,7 @@ import argparse
 import importlib.metadata
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -30,11 +31,42 @@ try:
 except Exception:
     pass
 
+# Windows FFmpeg 下载源策略：优先 BtbN GPL 稳定分支（含 schannel / libsvtav1 / libvpl / libass / libopus），
+# 其次 BtbN master GPL，最后兜底 gyan.dev full。
 FFMPEG_WIN_URLS = (
-    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip',
     'https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip',
-    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip',
 )
+
+
+def _resolve_btbn_gpl_urls() -> list[str]:
+    """查询 BtbN 最新 release，把最高版本的 ``n*-latest-win64-gpl.zip`` 排在首位。"""
+    urls: list[str] = []
+    try:
+        import requests
+        r = requests.get(
+            'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest',
+            timeout=15,
+            headers={'Accept': 'application/vnd.github+json'},
+        )
+        r.raise_for_status()
+        assets = (r.json() or {}).get('assets') or []
+        stable = []
+        for a in assets:
+            name = str(a.get('name') or '')
+            dl = str(a.get('browser_download_url') or '')
+            m = re.match(r'^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl\.zip$', name)
+            if m and dl:
+                stable.append(((int(m.group(1)), int(m.group(2))), dl))
+        stable.sort(key=lambda x: x[0], reverse=True)
+        for _ver, dl in stable[:1]:
+            urls.append(dl)
+    except Exception:
+        pass
+    for u in FFMPEG_WIN_URLS:
+        if u not in urls:
+            urls.append(u)
+    return urls
 
 
 def _probe_version_line(exe_path: str, args: list[str], timeout: int = 8) -> str:
@@ -191,6 +223,19 @@ def _verify_staged_ffmpeg(ff_path: str, fp_path: str) -> tuple[bool, str]:
     if rc2 != 0 or 'ffprobe version' not in out2.lower():
         return False, 'ffprobe -version 校验失败'
 
+    # 极速录流链路模拟校验（确保 -c copy -f mpegts 基本工作正常）
+    rc3, out3 = _probe_full_output(
+        ff_path,
+        ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+         '-i', 'anullsrc=r=8000:d=0.05', '-c', 'copy', '-f', 'mpegts', os.devnull],
+    )
+    if rc3 != 0:
+        return False, f'新 ffmpeg 基础录流模拟校验失败：{out3.strip()[:160]}'
+
+    for opt_feat, tip in (('libsvtav1', '缺少 SVT-AV1 软编'), ('schannel', '非 Windows 原生 schannel TLS，改为 gnutls/其他')):
+        if opt_feat not in low1:
+            print(f'  [提示] 新构建不含 {opt_feat}（{tip}）', flush=True)
+
     new_ver = out1.strip().splitlines()[0].strip() if out1.strip() else '未知版本'
     return True, new_ver
 
@@ -241,7 +286,8 @@ def update_ffmpeg(
 
     try:
         downloaded = False
-        for url in FFMPEG_WIN_URLS:
+        candidate_urls = _resolve_btbn_gpl_urls() if download_fn is None else list(FFMPEG_WIN_URLS)
+        for url in candidate_urls:
             print(f'\n正在下载: {url}', flush=True)
             try:
                 dl(url, zip_path)

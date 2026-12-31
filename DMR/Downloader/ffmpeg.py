@@ -6,10 +6,74 @@ import threading
 import time
 import queue
 import logging
+import os
 from os.path import *
 
 from DMR.utils import *
 from .resguard import BadStreamError, RecordGuard, SegmentSwitch
+
+# 按 ffmpeg 可执行路径缓存是否支持将 -thread_queue_size 作为输入（demuxer）选项。
+# FFmpeg 9.1 起将其改为仅输出（muxer）选项，放到 -i 前会报 Invalid argument 退出。
+_INPUT_TQS_CACHE: dict[str, bool] = {}
+
+
+def _supports_input_thread_queue_size(ffmpeg_exe: str) -> bool:
+    """探测给定 ffmpeg 是否仍支持将 ``-thread_queue_size`` 作为输入选项。"""
+    key = os.path.normcase(os.path.abspath(str(ffmpeg_exe or 'ffmpeg')))
+    if key in _INPUT_TQS_CACHE:
+        return _INPUT_TQS_CACHE[key]
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+    supported = True
+    try:
+        r = subprocess.run(
+            [
+                ffmpeg_exe, '-hide_banner', '-loglevel', 'error',
+                '-thread_queue_size', '16',
+                '-f', 'lavfi', '-i', 'anullsrc=r=8000:d=0.01',
+                '-f', 'null', '-',
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=5,
+            creationflags=flags,
+        )
+        supported = (r.returncode == 0)
+    except Exception:
+        supported = True
+    _INPUT_TQS_CACHE[key] = supported
+    return supported
+
+
+def _adapt_thread_queue_size_args(
+    stream_args: list,
+    output_args: list,
+    input_supported: bool,
+) -> tuple[list, list]:
+    """根据 ffmpeg 版本把 ``-thread_queue_size`` 留在输入端或迁移到输出端。"""
+    s_args = list(stream_args or [])
+    o_args = list(output_args or [])
+    if input_supported:
+        return s_args, o_args
+
+    moved_val = None
+    new_stream = []
+    i = 0
+    while i < len(s_args):
+        tok = str(s_args[i])
+        if tok == '-thread_queue_size':
+            if i + 1 < len(s_args):
+                moved_val = str(s_args[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        new_stream.append(s_args[i])
+        i += 1
+
+    if moved_val is not None and '-thread_queue_size' not in [str(x) for x in o_args]:
+        o_args = ['-thread_queue_size', moved_val] + o_args
+    return new_stream, o_args
 
 # 监控线程与主循环共用的行缓冲容量：既限制"待处理行"的积压，也限制"日志尾"的行数。
 # 主循环每次只取一行，若子进程输出速率高于消费速率，无界缓冲会持续膨胀
@@ -146,6 +210,13 @@ class FFmpegDownloader():
                                                             '-analyzeduration','15000000',
                                                             '-probesize','50000000',
                                                             '-thread_queue_size', '16'])
+        ffmpeg_output_args = self.advanced_video_args.get('ffmpeg_output_args', 
+                                                          [ '-movflags','faststart+frag_keyframe+empty_moov'])
+        ffmpeg_stream_args, ffmpeg_output_args = _adapt_thread_queue_size_args(
+            ffmpeg_stream_args,
+            ffmpeg_output_args,
+            _supports_input_thread_queue_size(self.ffmpeg),
+        )
         ffmpeg_args = [
             self.ffmpeg, '-y',
             '-headers', ''.join('%s: %s\r\n' % x for x in self.header.items()),
@@ -154,8 +225,6 @@ class FFmpegDownloader():
             '-c', 'copy'
         ]
 
-        ffmpeg_output_args = self.advanced_video_args.get('ffmpeg_output_args', 
-                                                          [ '-movflags','faststart+frag_keyframe+empty_moov'])
         if self.segment:
             ffmpeg_args += ['-f','segment',
                             '-segment_time',str(self.segment),

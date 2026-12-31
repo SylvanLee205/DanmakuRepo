@@ -12,6 +12,7 @@ import sys
 import time
 import yaml
 import glob
+from .backup_client import ALLOWED_ACTIONS, BackupdClient
 from flask import (
     Flask, Response, request, render_template, redirect,
     url_for, flash, session, send_from_directory, stream_with_context,
@@ -375,6 +376,10 @@ class WebApi:
         # 进程启动时刻（用于「运行时长」）。WebUI 在 DMR 启动后 1~2 秒内起来，
         # 差值可以忽略；不用 psutil 是为了不让「看状态」依赖额外库。
         self.boot_time = time.time()
+        self.backup_client = BackupdClient(
+            explicit_url=self.kwargs.get('backupd_url'),
+            logger=self.logger,
+        )
 
     @staticmethod
     def _load_or_create_secret_key() -> str:
@@ -1322,6 +1327,117 @@ class WebApi:
                     else:
                         return {'status': 'error', 'message': 'Task not found.'}
             return {'status': 'error', 'message': 'Uploader not available.'}
+
+        # ── 网盘备份统一页（通道 A：DMR rclone 上传 + 通道 B：BaiduBackupd 冷备）──
+        @app.route('/backup-panel')
+        @self.login_required
+        def backup_panel():
+            return render_template('backup.html')
+
+        # 「完整面板」入口：页面上的链接固定写 /backup/。
+        #   * 走 Tailscale HTTPS 时，Serve 把 /backup 挂到 127.0.0.1:19810，请求根本到不了这里；
+        #   * 直连 http://<主机>:5000 时落到 Flask，在这里 302 到同主机的 BaiduBackupd 端口。
+        # 这样不靠前端猜端口，任何访问方式点击都能打开。
+        @app.route('/backup')
+        @app.route('/backup/')
+        @self.login_required
+        def backup_full_panel_redirect():
+            from urllib.parse import urlsplit
+            host = urlsplit('//' + (request.host or '127.0.0.1')).hostname or '127.0.0.1'
+            if ':' in host:
+                host = f'[{host}]'
+            port = self.backup_client.public_port() if hasattr(self.backup_client, 'public_port') else 19810
+            return redirect(f'http://{host}:{port}/', code=302)
+
+        @app.route('/api/backup/status')
+        @self.login_required
+        def api_backup_status():
+            snap = self.get_tasks_data()
+
+            def _names(t):
+                return [str((f or {}).get('name') or '') for f in (t.get('files') or []) if f]
+
+            uploading = [{
+                'name': '、'.join(_names(t)) or '（无文件名）',
+                'file_count': len(_names(t)),
+                'account': t.get('account'),
+                'engine': t.get('engine'),
+                'status': t.get('status'),
+                'is_sync': bool(t.get('is_sync')),
+            } for t in (snap.get('upload_tasks') or [])]
+            failed = [{
+                'uuid': t.get('uuid'),
+                'name': '、'.join(_names(t)) or '（无文件名）',
+                'file_count': len(_names(t)),
+                'account': t.get('account'),
+                'engine': t.get('engine'),
+            } for t in (snap.get('failed_tasks') or [])]
+            return {
+                'ok': True,
+                'dmr_upload': {
+                    'uploading': uploading,
+                    'failed': failed,
+                    'uploading_count': len(uploading),
+                    'failed_count': len(failed),
+                },
+                'backupd': self.backup_client.get_status(),
+            }
+
+        @app.route('/api/backup/files')
+        @self.login_required
+        def api_backup_files():
+            try:
+                limit = int(request.args.get('limit') or 120)
+            except (TypeError, ValueError):
+                limit = 120
+            return self.backup_client.get_files(
+                q=request.args.get('q') or '',
+                status=request.args.get('status') or 'all',
+                limit=limit,
+            )
+
+        @app.route('/api/backup/events')
+        @self.login_required
+        def api_backup_events():
+            try:
+                limit = int(request.args.get('limit') or 200)
+            except (TypeError, ValueError):
+                limit = 200
+            return self.backup_client.get_events(
+                level=request.args.get('level') or 'all',
+                date=(request.args.get('date') or '').strip(),
+                limit=limit,
+            )
+
+        @app.route('/api/backup/runs')
+        @self.login_required
+        def api_backup_runs():
+            try:
+                limit = int(request.args.get('limit') or 20)
+            except (TypeError, ValueError):
+                limit = 20
+            return self.backup_client.get_runs(limit=limit)
+
+        @app.route('/api/backup/log')
+        @self.login_required
+        def api_backup_log():
+            try:
+                lines = int(request.args.get('lines') or 60)
+            except (TypeError, ValueError):
+                lines = 60
+            return self.backup_client.get_log_tail(lines=lines)
+
+        @app.route('/api/backup/action/<action>', methods=['POST'])
+        @self.login_required
+        def api_backup_action(action):
+            if action not in ALLOWED_ACTIONS:
+                return {'ok': False, 'error': f'Unsupported action: {action}'}, 400
+            res = self.backup_client.trigger_action(action)
+            if not res.get('available'):
+                return res, 502
+            if res.get('ok') is False:
+                return res, int(res.get('http_status') or 400)
+            return res
 
         @app.route('/api/failed_renders/retry/<uuid>', methods=['POST'])
         @self.login_required

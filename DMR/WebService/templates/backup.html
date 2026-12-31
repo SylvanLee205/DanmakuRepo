@@ -1,0 +1,601 @@
+{% extends "base.html" %}
+
+{% block content %}
+{#
+  网盘备份统一页：通道 A（DMR 录播 rclone 上传）+ 通道 B（BaiduBackupd 冷备引擎）。
+  ⚠ 本页 <script> 必须保持 ES5 且不能出现字符串里的「真换行」——
+     2026-12-31 首版就因为 join('<真换行>') 让整段脚本 SyntaxError，页面只剩占位符。
+  策略/通知配置（含 Bark URL）只在完整面板里改，DMR 不代理 /api/config。
+#}
+<div class="card bk-hero">
+    <div class="bk-hero-top">
+        <div class="bk-hero-status">
+            <span class="bk-dot bk-dot-wait" id="bk-dot"></span>
+            <div class="bk-hero-text">
+                <div class="bk-hero-title" id="bk-title">正在连接 BaiduBackupd…</div>
+                <div class="bk-hero-sub" id="bk-sub">—</div>
+            </div>
+        </div>
+        <div class="bk-actions">
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-bk-action="rescan"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>立即扫描</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-bk-action="verify" id="bk-verify-btn"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>双重核验</button>
+            <button type="button" class="btn-secondary btn-sm btn-with-ico" data-bk-action="test-notify"><svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>测试通知</button>
+            <a class="bk-ext-link" id="bk-full-link" href="/backup/" target="_blank" rel="noopener">完整面板 / 策略设置 ↗</a>
+        </div>
+    </div>
+    <div id="bk-issues" class="bk-issues" style="display:none;"></div>
+    <div id="bk-action-hint" class="bk-hint" style="display:none;"></div>
+    <div id="bk-live" class="bk-live" style="display:none;">
+        <div class="bk-live-head"><span id="bk-live-title">正在上传</span><span id="bk-live-speed"></span></div>
+        <div class="kpi-bar bk-live-bar"><div class="kpi-bar-fill" id="bk-live-fill" style="width:0%;"></div></div>
+        <div class="bk-live-sub" id="bk-live-sub"></div>
+    </div>
+</div>
+
+<div class="kpi-ribbon bk-kpis">
+    <div class="kpi-card">
+        <span class="kpi-label">冷备引擎</span>
+        <span class="kpi-value" id="bk-k-engine">—</span>
+        <span class="kpi-sub" id="bk-k-engine-sub">—</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">CloudDrive2 · 百度网盘 H:</span>
+        <span class="kpi-value" id="bk-k-cd2">—</span>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="bk-k-drive-fill" style="width:0%;"></div></div>
+        <span class="kpi-sub" id="bk-k-cd2-sub">—</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">最近一轮 · 备份窗口</span>
+        <span class="kpi-value" id="bk-k-latest">—</span>
+        <span class="kpi-sub" id="bk-k-latest-sub">—</span>
+    </div>
+    <div class="kpi-card">
+        <span class="kpi-label">双重核验（rclone + CD2）</span>
+        <span class="kpi-value" id="bk-k-verify">—</span>
+        <span class="kpi-sub" id="bk-k-verify-sub">—</span>
+    </div>
+</div>
+
+<div class="bk-two">
+    <div class="card">
+        <div class="card-head">
+            <h2 class="sec-title">
+                <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                通道 A · DMR 录播上传
+            </h2>
+            <span class="run-badge run-badge-wait" id="dmr-up-badge"><i class="dot"></i><span id="dmr-up-badge-text">加载中…</span></span>
+        </div>
+        <div id="dmr-up-list" class="bk-list"></div>
+        <div class="bk-subhead">
+            <span>今日 CD2 上传流</span>
+            <span class="bk-muted" id="bk-cd2-today">—</span>
+        </div>
+        <div class="bk-scroll">
+            <table class="bk-table">
+                <thead><tr><th>时间</th><th>通道</th><th>主播 / 分组</th><th>文件</th></tr></thead>
+                <tbody id="bk-cd2-uploads"><tr><td colspan="4" class="bk-muted">加载中…</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-head">
+            <h2 class="sec-title">
+                <svg class="sec-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                通道 B · 近 30 天冷备
+            </h2>
+            <span class="bk-muted" id="bk-cal-summary">—</span>
+        </div>
+        <div class="bk-cal" id="bk-cal"></div>
+        <div class="bk-legend">
+            <span><i class="bk-day ok"></i>正常</span>
+            <span><i class="bk-day skipped_clean"></i>零变更跳过</span>
+            <span><i class="bk-day window_paused"></i>窗口暂停</span>
+            <span><i class="bk-day error"></i>异常</span>
+            <span><i class="bk-day missed"></i>缺失</span>
+            <span class="bk-muted">点格子看当天事件</span>
+        </div>
+        <div class="bk-subhead">
+            <span>源目录 E:\Backup</span>
+            <span class="bk-muted" id="bk-src-summary">—</span>
+        </div>
+        <div id="bk-folders" class="bk-folders"></div>
+        <div class="bk-subhead">
+            <span>去抖队列</span>
+            <span class="bk-muted" id="bk-debounce-count">—</span>
+        </div>
+        <div id="bk-debounce" class="bk-list"></div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-head bk-tabs-head">
+        <div class="bk-tabs" role="tablist">
+            <button type="button" class="bk-tab active" data-bk-tab="runs">运行记录</button>
+            <button type="button" class="bk-tab" data-bk-tab="files">文件索引</button>
+            <button type="button" class="bk-tab" data-bk-tab="events">事件</button>
+            <button type="button" class="bk-tab" data-bk-tab="log">引擎日志</button>
+        </div>
+        <span class="bk-muted" id="bk-updated">—</span>
+    </div>
+
+    <div class="bk-pane active" id="bk-pane-runs">
+        <div class="bk-scroll">
+            <table class="bk-table">
+                <thead><tr><th>日期</th><th>开始</th><th>耗时</th><th>候选 / 检查</th><th>传输</th><th>状态</th><th>备注</th></tr></thead>
+                <tbody id="bk-runs"><tr><td colspan="7" class="bk-muted">加载中…</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="bk-pane" id="bk-pane-files">
+        <div class="bk-toolbar">
+            <input type="text" id="bk-file-q" placeholder="按路径搜索，例如 录屏/2025.04 或 .mp4">
+            <select id="bk-file-status">
+                <option value="all">全部状态</option>
+                <option value="confirmed">已云端确认</option>
+                <option value="pending">去抖中</option>
+                <option value="unverified">待上传 / 未确认</option>
+            </select>
+            <button type="button" class="btn-secondary btn-sm" id="bk-file-go">查询</button>
+            <span class="bk-muted" id="bk-file-count"></span>
+        </div>
+        <div class="bk-scroll">
+            <table class="bk-table">
+                <thead><tr><th>相对路径</th><th>大小</th><th>修改时间</th><th>状态</th><th>百度 MD5</th></tr></thead>
+                <tbody id="bk-files"><tr><td colspan="5" class="bk-muted">切到本页时加载。</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="bk-pane" id="bk-pane-events">
+        <div class="bk-toolbar">
+            <select id="bk-ev-level">
+                <option value="all">全部级别</option>
+                <option value="warn">警告 + 错误</option>
+                <option value="error">仅错误</option>
+            </select>
+            <input type="date" id="bk-ev-date">
+            <button type="button" class="btn-secondary btn-sm" id="bk-ev-clear">清除日期</button>
+            <button type="button" class="btn-secondary btn-sm" id="bk-ev-go">刷新</button>
+        </div>
+        <div class="bk-scroll">
+            <table class="bk-table">
+                <thead><tr><th>时间</th><th>级别</th><th>模块</th><th>消息</th></tr></thead>
+                <tbody id="bk-events"><tr><td colspan="4" class="bk-muted">切到本页时加载。</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="bk-pane" id="bk-pane-log">
+        <div class="bk-toolbar">
+            <button type="button" class="btn-secondary btn-sm" id="bk-log-go">刷新日志</button>
+            <span class="bk-muted">engine.log 最近 200 行</span>
+        </div>
+        <pre id="bk-log-out" class="ops-output bk-log-out">切到本页时加载。</pre>
+    </div>
+</div>
+
+<script>
+(function () {
+    'use strict';
+    var $ = function (id) { return document.getElementById(id); };
+    var NL = String.fromCharCode(10);
+    var activeTab = 'runs';
+    var pollMs = 15000;
+    var pollTimer = null;
+    var lastStatus = null;
+
+    function esc(s) {
+        return String(s == null ? '' : s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+    function txt(id, v) { var el = $(id); if (el) { el.textContent = (v == null || v === '') ? '—' : String(v); } }
+    function fmtBytes(b) {
+        var n = Number(b || 0);
+        if (n >= 1073741824) { return (n / 1073741824).toFixed(2) + ' GiB'; }
+        if (n >= 1048576) { return (n / 1048576).toFixed(1) + ' MiB'; }
+        if (n >= 1024) { return (n / 1024).toFixed(1) + ' KiB'; }
+        return n + ' B';
+    }
+    function fmtSec(s) {
+        var n = Math.max(0, Math.floor(Number(s || 0)));
+        var h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), sec = n % 60;
+        if (h > 0) { return h + 'h' + m + 'm'; }
+        if (m > 0) { return m + 'm' + sec + 's'; }
+        return sec + 's';
+    }
+    function getJSON(url, opts) {
+        return fetch(url, opts || { cache: 'no-store' }).then(function (r) {
+            return r.json().then(function (j) { return { status: r.status, body: j }; }, function () {
+                return { status: r.status, body: { available: false, error: 'HTTP ' + r.status } };
+            });
+        });
+    }
+    function showHint(msg, isErr) {
+        var el = $('bk-action-hint');
+        el.style.display = 'block';
+        el.className = 'bk-hint' + (isErr ? ' bk-hint-err' : '');
+        el.textContent = msg;
+    }
+    function badgeCls(status) {
+        if (status === 'error') { return 'err'; }
+        if (status === 'skipped_clean') { return 'muted'; }
+        if (status === 'window_paused' || status === 'running') { return 'warn'; }
+        return 'ok';
+    }
+
+    /* ── 通道 A：DMR 录播上传 ─────────────────────────────── */
+    function renderDmrUploads(up) {
+        var active = (up && up.uploading) || [];
+        var failed = (up && up.failed) || [];
+        var badge = $('dmr-up-badge');
+        if (failed.length > 0) {
+            badge.className = 'run-badge run-badge-off';
+            txt('dmr-up-badge-text', failed.length + ' 项失败待处理');
+        } else if (active.length > 0) {
+            badge.className = 'run-badge run-badge-on';
+            txt('dmr-up-badge-text', '上传中 ' + active.length + ' 项');
+        } else {
+            badge.className = 'run-badge run-badge-on';
+            txt('dmr-up-badge-text', '队列空闲');
+        }
+        var box = $('dmr-up-list');
+        if (!active.length && !failed.length) {
+            box.innerHTML = '<div class="bk-empty">当前没有上传中或失败的录播任务。成品上传记录见下方「今日 CD2 上传流」。</div>';
+            return;
+        }
+        var html = '';
+        failed.forEach(function (t) {
+            html += '<div class="bk-row bk-row-err">' +
+                '<div class="bk-row-main"><span class="bk-pill err">失败</span><b class="bk-ellip" title="' + esc(t.name) + '">' + esc(t.name) + '</b>' +
+                '<span class="bk-row-meta">' + esc(t.engine || '') + (t.account ? ' · ' + esc(t.account) : '') + '</span></div>' +
+                '<div class="bk-row-acts">' +
+                    '<button type="button" class="btn-secondary btn-sm" data-dmr-retry="' + esc(t.uuid) + '">重试</button>' +
+                    '<button type="button" class="btn-danger-soft btn-sm" data-dmr-del="' + esc(t.uuid) + '">删除</button>' +
+                '</div></div>';
+        });
+        active.forEach(function (t) {
+            var st = t.status === 'uploading' ? '上传中' : (t.status === 'waiting' ? '排队' : (t.status || '处理中'));
+            html += '<div class="bk-row">' +
+                '<div class="bk-row-main"><span class="bk-pill ok">' + esc(st) + '</span><b class="bk-ellip" title="' + esc(t.name) + '">' + esc(t.name) + '</b></div>' +
+                '<span class="bk-row-meta">' + esc(t.engine || '') + (t.is_sync ? ' · 边录边传' : '') + (t.file_count > 1 ? ' · ' + t.file_count + ' 个文件' : '') + '</span></div>';
+        });
+        box.innerHTML = html;
+    }
+
+    function renderCd2Uploads(cd2) {
+        var uc = (cd2 && cd2.today_upload_counts) || {};
+        txt('bk-cd2-today', '共 ' + (uc.total || 0) + ' · 录播 ' + (uc.dmr || 0) + ' · 冷备 ' + (uc.backup || 0) +
+            ' · 今日 WARN/ERROR ' + ((cd2 && cd2.today_error_warn_count) || 0));
+        var list = (cd2 && cd2.recent_uploads) || [];
+        var body = $('bk-cd2-uploads');
+        if (!list.length) {
+            body.innerHTML = '<tr><td colspan="4" class="bk-muted">今日暂无 CD2 上传记录</td></tr>';
+            return;
+        }
+        body.innerHTML = list.slice(0, 30).map(function (u) {
+            var isDmr = u.channel === 'DMR录播';
+            return '<tr><td class="bk-mono">' + esc(String(u.ts || '').slice(11)) + '</td>' +
+                '<td><span class="bk-pill ' + (isDmr ? 'info' : 'ok') + '">' + esc(u.channel) + '</span></td>' +
+                '<td>' + esc(u.group) + '</td>' +
+                '<td class="bk-ellip" title="' + esc(u.path) + '">' + esc(u.filename) + '</td></tr>';
+        }).join('');
+    }
+
+    /* ── 通道 B：BaiduBackupd ─────────────────────────────── */
+    function renderOffline(err) {
+        $('bk-dot').className = 'bk-dot bk-dot-err';
+        txt('bk-title', '冷备引擎未连接');
+        txt('bk-sub', '无法连接 BaiduBackupd（' + (err || '未知错误') + '）。请确认计划任务 BaiduBackupEngine 正在运行。');
+        $('bk-live').style.display = 'none';
+        $('bk-issues').style.display = 'none';
+    }
+
+    function renderLive(b) {
+        var live = $('bk-live');
+        var eng = b.engine || {};
+        if (eng.state !== 'UPLOADING') { live.style.display = 'none'; return; }
+        live.style.display = 'block';
+        var rc = b.live_rc;
+        if (rc) {
+            var pct = Math.min(100, Number(rc.pct || 0));
+            txt('bk-live-title', '实时上传 · ' + fmtBytes(rc.bytes) + ' / ' + fmtBytes(rc.total_bytes) + '（' + pct + '%）');
+            txt('bk-live-speed', fmtBytes(rc.speed_bps) + '/s · 剩余 ' + (rc.eta_sec != null ? fmtSec(rc.eta_sec) : '—'));
+            $('bk-live-fill').style.width = pct + '%';
+            var f = rc.transferring && rc.transferring[0];
+            txt('bk-live-sub', f ? ('当前文件：' + f.name + '（' + f.percentage + '% · ' + fmtBytes(f.speed) + '/s）')
+                : ('文件进度 ' + (rc.transfers || 0) + ' / ' + (rc.total_transfers || 0)));
+        } else {
+            txt('bk-live-title', '正在上传（rclone PID ' + (eng.rclone_pid || '—') + '）');
+            txt('bk-live-speed', (b.policy && b.policy.bwlimit) || '');
+            $('bk-live-fill').style.width = '8%';
+            txt('bk-live-sub', '正在连接 rclone RC 遥测…');
+        }
+    }
+
+    function renderBackupd(b) {
+        if (!b || !b.available) { renderOffline(b && b.error); return; }
+        var ov = b.overall || 'ok';
+        $('bk-dot').className = 'bk-dot ' + (ov === 'error' ? 'bk-dot-err' : (ov === 'uploading' ? 'bk-dot-busy' : 'bk-dot-ok'));
+        txt('bk-title', b.overall_label || '运行中');
+        txt('bk-sub', b.overall_detail || '');
+        var issues = b.issues || [];
+        var ib = $('bk-issues');
+        if (issues.length) {
+            ib.style.display = 'block';
+            ib.innerHTML = issues.map(function (s) { return '<div>⚠ ' + esc(s) + '</div>'; }).join('');
+        } else {
+            ib.style.display = 'none';
+        }
+        renderLive(b);
+
+        var eng = b.engine || {}, pol = b.policy || {}, win = b.window || {};
+        var cd2 = b.cd2 || {}, drv = cd2.drive || {}, md = cd2.memdiag || {};
+        var vs = b.verify || {}, vf = vs.last_result || null, lr = b.latest_run || null;
+
+        txt('bk-k-engine', eng.state || '—');
+        $('bk-k-engine').className = 'kpi-value ' + (eng.state === 'ERROR' ? 'bk-red' : (eng.state === 'UPLOADING' ? 'bk-blue' : 'kpi-live'));
+        txt('bk-k-engine-sub', '已运行 ' + (eng.uptime_str || '—') + ' · 实时监听' + (eng.watch_active ? '已激活' : '未激活') +
+            ' · 上次索引 ' + (eng.last_scan_at || '—'));
+
+        var cd2Ok = !!(cd2.service_running && cd2.webdav_port_open && drv.accessible);
+        txt('bk-k-cd2', cd2Ok ? '正常' : '异常');
+        $('bk-k-cd2').className = 'kpi-value ' + (cd2Ok ? 'kpi-live' : 'bk-red');
+        var used = Number(drv.used_pct || 0);
+        var fill = $('bk-k-drive-fill');
+        fill.style.width = Math.min(100, used) + '%';
+        fill.className = 'kpi-bar-fill' + (used >= 95 ? ' kpi-lvl-emergency' : (used >= 85 ? ' kpi-lvl-warn' : ''));
+        txt('bk-k-cd2-sub', (drv.accessible ? ('已用 ' + drv.used_gib + ' / ' + drv.total_gib + ' GiB（' + used + '%）') : 'H: 不可访问') +
+            ' · WebDAV ' + (cd2.webdav_port || '') + (cd2.webdav_port_open ? ' 通' : ' 断') +
+            ' · 写队列 ' + (md.queued_writes != null ? md.queued_writes : '—'));
+
+        if (lr) {
+            txt('bk-k-latest', lr.status_label || lr.status || '—');
+            $('bk-k-latest').className = 'kpi-value ' + (lr.status === 'error' ? 'bk-red' : 'kpi-live');
+            txt('bk-k-latest-sub', (lr.started_at || '') + ' · 传 ' + (lr.transferred_bytes_str || '0 B') +
+                ' · 窗口 ' + (pol.window || '—') + '（' + (win.next_window || '—') + '）');
+        } else {
+            txt('bk-k-latest', '暂无');
+            txt('bk-k-latest-sub', '窗口 ' + (pol.window || '—') + '（' + (win.next_window || '—') + '）');
+        }
+
+        var vbtn = $('bk-verify-btn');
+        if (vs.running) {
+            txt('bk-k-verify', '核验中…');
+            $('bk-k-verify').className = 'kpi-value bk-blue';
+            txt('bk-k-verify-sub', 'rclone check + CD2 真实缓存交叉验证中');
+            vbtn.disabled = true;
+        } else {
+            vbtn.disabled = false;
+            if (vf) {
+                txt('bk-k-verify', vf.status_label || vf.status);
+                $('bk-k-verify').className = 'kpi-value ' + (vf.status === 'ok' ? 'kpi-live' : (vf.status === 'warning' ? 'bk-amber' : 'bk-red'));
+                txt('bk-k-verify-sub', (vf.checked_at || '') + ' · 确认 ' + vf.cd2_confirmed + '/' + vf.local_total +
+                    ' · 幻影 ' + (vf.phantom_count || 0) + ' · 漏传 ' + (vf.overdue_missing_count || 0) +
+                    ' · 每 ' + (pol.weekly_verify_days || 7) + ' 天自动');
+            } else {
+                txt('bk-k-verify', '未核验');
+                $('bk-k-verify').className = 'kpi-value';
+                txt('bk-k-verify-sub', '点上方「双重核验」发起一次只读对账');
+            }
+        }
+
+        renderCd2Uploads(cd2);
+        renderCalendar(b.calendar_30d || [], b.summary_30d || {});
+        renderSource(b.source || {}, pol);
+        txt('bk-updated', '最后刷新 ' + (b.generated_at || ''));
+
+        var busy = eng.state === 'UPLOADING' || vs.running;
+        var want = busy ? 3000 : 15000;
+        if (want !== pollMs) { pollMs = want; schedule(); }
+    }
+
+    function renderCalendar(cal, s30) {
+        txt('bk-cal-summary', '正常 ' + (s30.ok || 0) + ' · 跳过 ' + (s30.skipped_clean || 0) + ' · 暂停 ' + (s30.window_paused || 0) +
+            ' · 异常 ' + (s30.error || 0) + ' · 缺失 ' + (s30.missed || 0));
+        $('bk-cal').innerHTML = cal.map(function (c) {
+            var tip = c.date + ' · ' + (c.label || c.status) + ' · 耗时 ' + c.elapsed_sec + 's · 传 ' + (c.transferred_bytes_str || '0 B');
+            return '<button type="button" class="bk-day ' + esc(c.status) + '" data-bk-date="' + esc(c.date) + '" title="' + esc(tip) + '">' +
+                '<span>' + esc(String(c.date || '').slice(8)) + '</span></button>';
+        }).join('');
+    }
+
+    function renderSource(src, pol) {
+        txt('bk-src-summary', (src.file_count != null ? src.file_count : '—') + ' 文件 · ' + (src.total_gib != null ? src.total_gib : '—') +
+            ' GiB · 已确认 ' + (src.confirmed_count != null ? src.confirmed_count : '—') + ' · ' + (pol.mode || ''));
+        var fb = src.folder_breakdown || [];
+        var maxP = 1;
+        fb.forEach(function (x) { maxP = Math.max(maxP, Number(x.pct || 0)); });
+        $('bk-folders').innerHTML = fb.length ? fb.map(function (x) {
+            var w = Math.max(2, Number(x.pct || 0) / maxP * 100).toFixed(1);
+            return '<div class="bk-folder"><div class="bk-folder-top"><span class="bk-ellip">' + esc(x.label) + '</span>' +
+                '<span class="bk-muted">' + esc(x.size_gib) + ' GiB · ' + esc(x.file_count) + ' 个 · ' + esc(x.pct) + '%</span></div>' +
+                '<div class="kpi-bar"><div class="kpi-bar-fill" style="width:' + w + '%;"></div></div></div>';
+        }).join('') : '<div class="bk-empty">暂无目录统计</div>';
+
+        var dq = src.debounce_queue || [];
+        txt('bk-debounce-count', (src.pending_debounce_count || 0) + ' 个待满 ' + (pol.debounce || '去抖时长'));
+        $('bk-debounce').innerHTML = dq.length ? dq.slice(0, 12).map(function (x) {
+            return '<div class="bk-row"><div class="bk-row-main"><span class="bk-pill warn">去抖</span>' +
+                '<span class="bk-ellip" title="' + esc(x.path) + '">' + esc(x.path) + '</span></div>' +
+                '<span class="bk-row-meta">' + esc(x.size_mb) + ' MB · ' + esc(x.eligible_at) + ' 可传 · 剩 ' + fmtSec(x.remaining_sec) + '</span></div>';
+        }).join('') : '<div class="bk-empty">没有处于去抖期的新文件。最新文件：' + esc(src.newest_file || '—') + '（' + esc(src.newest_mtime || '—') + '）</div>';
+    }
+
+    /* ── Tab：运行记录 / 文件 / 事件 / 日志 ────────────────── */
+    function loadRuns() {
+        getJSON('/api/backup/runs?limit=30').then(function (res) {
+            var d = res.body || {};
+            var body = $('bk-runs');
+            if (!d.available) { body.innerHTML = '<tr><td colspan="7" class="bk-muted">暂无运行记录（' + esc(d.error || '引擎未连接') + '）</td></tr>'; return; }
+            var runs = d.runs || [];
+            if (!runs.length) { body.innerHTML = '<tr><td colspan="7" class="bk-muted">暂无运行记录</td></tr>'; return; }
+            body.innerHTML = runs.map(function (r) {
+                return '<tr class="bk-click" data-bk-date="' + esc(r.date) + '"><td class="bk-mono">' + esc(r.date) + '</td>' +
+                    '<td class="bk-mono">' + esc(String(r.started_at || '').slice(11)) + '</td>' +
+                    '<td>' + esc(r.elapsed_sec != null ? r.elapsed_sec + 's' : '—') + '</td>' +
+                    '<td>' + esc(r.candidates != null ? r.candidates : '—') + ' / ' + esc(r.checked != null ? r.checked : '—') + '</td>' +
+                    '<td>' + esc(r.transferred_bytes_str || '0 B') + (r.transferred_files ? '（' + esc(r.transferred_files) + ' 个）' : '') + '</td>' +
+                    '<td><span class="bk-pill ' + badgeCls(r.status) + '">' + esc(r.status_label || r.status) + '</span></td>' +
+                    '<td class="bk-note">' + esc(r.note || '') + '</td></tr>';
+            }).join('');
+        }, function () { $('bk-runs').innerHTML = '<tr><td colspan="7" class="bk-muted">请求失败</td></tr>'; });
+    }
+
+    function loadFiles() {
+        var q = $('bk-file-q').value.trim();
+        var st = $('bk-file-status').value;
+        $('bk-files').innerHTML = '<tr><td colspan="5" class="bk-muted">查询中…</td></tr>';
+        getJSON('/api/backup/files?q=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st) + '&limit=150').then(function (res) {
+            var d = res.body || {};
+            if (!d.available) { $('bk-files').innerHTML = '<tr><td colspan="5" class="bk-muted">' + esc(d.error || '引擎未连接') + '</td></tr>'; return; }
+            var items = d.items || [];
+            txt('bk-file-count', '共匹配 ' + (d.total || 0) + ' 个，展示前 ' + items.length + ' 个');
+            $('bk-files').innerHTML = items.length ? items.map(function (f) {
+                var badge = f.cloud_confirmed ? '<span class="bk-pill ok">已确认</span>'
+                    : (f.in_debounce ? '<span class="bk-pill warn">去抖中</span>' : '<span class="bk-pill err">未确认</span>');
+                return '<tr><td class="bk-ellip" title="' + esc(f.rel_path) + '">' + esc(f.rel_path) + '</td>' +
+                    '<td>' + esc(f.size_mb) + ' MB</td><td class="bk-mono">' + esc(f.mtime) + '</td><td>' + badge + '</td>' +
+                    '<td class="bk-mono bk-muted">' + esc(f.cloud_md5 || '—') + '</td></tr>';
+            }).join('') : '<tr><td colspan="5" class="bk-muted">没有匹配的文件</td></tr>';
+        }, function () { $('bk-files').innerHTML = '<tr><td colspan="5" class="bk-muted">请求失败</td></tr>'; });
+    }
+
+    function loadEvents() {
+        var lvl = $('bk-ev-level').value;
+        var dt = $('bk-ev-date').value || '';
+        getJSON('/api/backup/events?level=' + encodeURIComponent(lvl) + '&date=' + encodeURIComponent(dt) + '&limit=200').then(function (res) {
+            var d = res.body || {};
+            if (!d.available) { $('bk-events').innerHTML = '<tr><td colspan="4" class="bk-muted">' + esc(d.error || '引擎未连接') + '</td></tr>'; return; }
+            var evs = d.events || [];
+            $('bk-events').innerHTML = evs.length ? evs.map(function (e) {
+                var cls = e.level === 'ERROR' ? 'err' : (e.level === 'WARN' ? 'warn' : 'muted');
+                return '<tr><td class="bk-mono">' + esc(e.ts) + '</td><td><span class="bk-pill ' + cls + '">' + esc(e.level) + '</span></td>' +
+                    '<td>' + esc(e.category) + '</td><td class="bk-note">' + esc(e.message) + '</td></tr>';
+            }).join('') : '<tr><td colspan="4" class="bk-muted">没有符合条件的事件' + (dt ? '（' + esc(dt) + '）' : '') + '</td></tr>';
+        }, function () { $('bk-events').innerHTML = '<tr><td colspan="4" class="bk-muted">请求失败</td></tr>'; });
+    }
+
+    function loadLogs() {
+        getJSON('/api/backup/log?lines=200').then(function (res) {
+            var d = res.body || {};
+            var el = $('bk-log-out');
+            if (!d.available) { el.textContent = '日志不可用：' + (d.error || '引擎未连接'); return; }
+            var lines = d.lines || [];
+            el.textContent = lines.length ? lines.join(NL) : '（暂无日志）';
+            el.scrollTop = el.scrollHeight;
+        }, function () { $('bk-log-out').textContent = '日志拉取失败。'; });
+    }
+
+    function loadTab(tab) {
+        if (tab === 'runs') { loadRuns(); }
+        else if (tab === 'files') { loadFiles(); }
+        else if (tab === 'events') { loadEvents(); }
+        else if (tab === 'log') { loadLogs(); }
+    }
+
+    function switchTab(tab) {
+        activeTab = tab;
+        var tabs = document.querySelectorAll('[data-bk-tab]');
+        for (var i = 0; i < tabs.length; i++) { tabs[i].classList.toggle('active', tabs[i].getAttribute('data-bk-tab') === tab); }
+        var panes = document.querySelectorAll('.bk-pane');
+        for (var j = 0; j < panes.length; j++) { panes[j].classList.toggle('active', panes[j].id === 'bk-pane-' + tab); }
+        loadTab(tab);
+    }
+
+    function jumpDate(ds) {
+        $('bk-ev-date').value = ds;
+        $('bk-ev-level').value = 'all';
+        switchTab('events');
+    }
+
+    /* ── 刷新调度 ─────────────────────────────────────────── */
+    function loadStatus() {
+        return getJSON('/api/backup/status').then(function (res) {
+            var d = res.body || {};
+            lastStatus = d;
+            renderDmrUploads(d.dmr_upload);
+            renderBackupd(d.backupd);
+        }, function () {
+            renderOffline('请求 DMR 接口失败');
+        });
+    }
+
+    function tick() {
+        if (document.hidden) { schedule(); return; }
+        loadStatus().then(function () {
+            if (activeTab === 'runs' || activeTab === 'log') { loadTab(activeTab); }
+            schedule();
+        });
+    }
+
+    function schedule() {
+        if (pollTimer) { clearTimeout(pollTimer); }
+        pollTimer = setTimeout(tick, pollMs);
+    }
+
+    /* ── 事件绑定 ─────────────────────────────────────────── */
+    var actBtns = document.querySelectorAll('[data-bk-action]');
+    Array.prototype.forEach.call(actBtns, function (btn) {
+        btn.addEventListener('click', function () {
+            var act = btn.getAttribute('data-bk-action');
+            var label = btn.textContent.replace(/\s+/g, ' ').trim();
+            btn.disabled = true;
+            showHint('正在执行「' + label + '」…', false);
+            getJSON('/api/backup/action/' + encodeURIComponent(act), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+            }).then(function (res) {
+                var b = res.body || {};
+                var ok = res.status < 400 && b.ok !== false && b.available !== false;
+                var detail = b.message || b.error || b.reason || '';
+                if (!detail && act === 'rescan' && b.file_count != null) { detail = '索引 ' + b.file_count + ' 个文件'; }
+                showHint((ok ? '已触发「' + label + '」' : '「' + label + '」失败') + (detail ? '：' + detail : ''), !ok);
+                btn.disabled = false;
+                setTimeout(function () { loadStatus(); loadTab(activeTab); }, 1200);
+            }, function () {
+                showHint('执行「' + label + '」时网络异常。', true);
+                btn.disabled = false;
+            });
+        });
+    });
+
+    $('dmr-up-list').addEventListener('click', function (e) {
+        var rBtn = e.target.closest('[data-dmr-retry]');
+        var dBtn = e.target.closest('[data-dmr-del]');
+        if (rBtn) {
+            rBtn.disabled = true;
+            fetch('/api/failed_uploads/retry/' + encodeURIComponent(rBtn.getAttribute('data-dmr-retry')), { method: 'POST' }).then(loadStatus, loadStatus);
+        } else if (dBtn && window.confirm('确认从失败列表中删除此任务？（不删除本地文件）')) {
+            dBtn.disabled = true;
+            fetch('/api/failed_uploads/delete/' + encodeURIComponent(dBtn.getAttribute('data-dmr-del')), { method: 'POST' }).then(loadStatus, loadStatus);
+        }
+    });
+
+    document.addEventListener('click', function (e) {
+        var tabBtn = e.target.closest('[data-bk-tab]');
+        if (tabBtn) { switchTab(tabBtn.getAttribute('data-bk-tab')); return; }
+        var dateEl = e.target.closest('[data-bk-date]');
+        if (dateEl) { jumpDate(dateEl.getAttribute('data-bk-date')); }
+    });
+
+    $('bk-file-go').addEventListener('click', loadFiles);
+    $('bk-file-status').addEventListener('change', loadFiles);
+    $('bk-file-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') { loadFiles(); } });
+    $('bk-ev-go').addEventListener('click', loadEvents);
+    $('bk-ev-level').addEventListener('change', loadEvents);
+    $('bk-ev-date').addEventListener('change', loadEvents);
+    $('bk-ev-clear').addEventListener('click', function () { $('bk-ev-date').value = ''; loadEvents(); });
+    $('bk-log-go').addEventListener('click', loadLogs);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { tick(); } });
+
+    loadStatus().then(function () { loadRuns(); schedule(); });
+})();
+</script>
+{% endblock %}

@@ -575,10 +575,12 @@ class WebUIGuiHubTestCase(DMRTestCase):
                 zf.writestr('ffmpeg-new/bin/ffmpeg.exe', b'new-ffmpeg')
                 zf.writestr('ffmpeg-new/bin/ffprobe.exe', b'new-ffprobe')
 
-        def fake_probe(exe, _args, timeout=12):
+        def fake_probe(exe, args, timeout=12):
             if exe.lower().endswith('ffprobe.exe'):
                 return 0, 'ffprobe version 9.9.9\n'
-            return 0, 'ffmpeg version 9.9.9\nconfiguration: --enable-libass --enable-libopus\n'
+            if '-f' in args and 'mpegts' in args:
+                return 0, ''
+            return 0, 'ffmpeg version 9.9.9\nconfiguration: --enable-libass --enable-libopus --enable-libsvtav1 --enable-schannel\n'
 
         with mock.patch.object(ur, '_find_busy_tool_pids', return_value=[]), \
              mock.patch.object(ur, '_probe_full_output', side_effect=fake_probe):
@@ -597,10 +599,54 @@ class WebUIGuiHubTestCase(DMRTestCase):
         with open(os.path.join(backup_root, baks[0], 'ffmpeg.exe'), 'rb') as f:
             self.assertEqual(f.read(), b'old-ffmpeg')
 
+        # BtbN 稳定分支解析优先排在首位
+        fake_resp = mock.Mock()
+        fake_resp.json.return_value = {
+            'assets': [
+                {'name': 'ffmpeg-n8.1-latest-win64-gpl.zip', 'browser_download_url': 'https://example.com/n8.1.zip'},
+                {'name': 'ffmpeg-n9.0-latest-win64-gpl.zip', 'browser_download_url': 'https://example.com/n9.0.zip'},
+                {'name': 'ffmpeg-n9.0-latest-win64-lgpl.zip', 'browser_download_url': 'https://example.com/lgpl.zip'},
+            ]
+        }
+        fake_resp.raise_for_status.return_value = None
+        with mock.patch('requests.get', return_value=fake_resp):
+            urls = ur._resolve_btbn_gpl_urls()
+        self.assertEqual(urls[0], 'https://example.com/n9.0.zip')
+
         # update_pip_deps --dry-run 正常返回 0
         with open(os.path.join(self.tmp.name, 'requirements.txt'), 'w', encoding='utf-8') as f:
             f.write('requests\n')
         self.assertEqual(ur.update_pip_deps(self.tmp.name, dry_run=True), 0)
+
+    def test_ffmpeg_thread_queue_size_compat(self):
+        from DMR.Downloader import ffmpeg as ff_mod
+
+        stream = ['-rw_timeout', '15000000', '-thread_queue_size', '1024', '-probesize', '50000000']
+        output = ['-c', 'copy', '-avoid_negative_ts', '1']
+
+        # FFmpeg <= 9.0：原样保留在输入端
+        s1, o1 = ff_mod._adapt_thread_queue_size_args(stream, output, input_supported=True)
+        self.assertEqual(s1, stream)
+        self.assertEqual(o1, output)
+
+        # FFmpeg >= 9.1：从输入端移除并迁移至输出端
+        s2, o2 = ff_mod._adapt_thread_queue_size_args(stream, output, input_supported=False)
+        self.assertNotIn('-thread_queue_size', s2)
+        self.assertEqual(s2, ['-rw_timeout', '15000000', '-probesize', '50000000'])
+        self.assertEqual(o2[:2], ['-thread_queue_size', '1024'])
+
+        # 输出端已自带时不再重复插入
+        s3, o3 = ff_mod._adapt_thread_queue_size_args(stream, ['-thread_queue_size', '256', '-c', 'copy'], input_supported=False)
+        self.assertNotIn('-thread_queue_size', s3)
+        self.assertEqual(o3.count('-thread_queue_size'), 1)
+
+        # 探测失败（非 0）返回 False，成功返回 True
+        ff_mod._INPUT_TQS_CACHE.clear()
+        with mock.patch.object(ff_mod.subprocess, 'run', return_value=mock.Mock(returncode=234)):
+            self.assertFalse(ff_mod._supports_input_thread_queue_size('/fake/ff91'))
+        with mock.patch.object(ff_mod.subprocess, 'run', return_value=mock.Mock(returncode=0)):
+            self.assertTrue(ff_mod._supports_input_thread_queue_size('/fake/ff90'))
+        ff_mod._INPUT_TQS_CACHE.clear()
 
     def test_open_webui_linux_browser_detection(self):
         ow = _load_open_webui()
