@@ -599,19 +599,19 @@ class WebUIGuiHubTestCase(DMRTestCase):
         with open(os.path.join(backup_root, baks[0], 'ffmpeg.exe'), 'rb') as f:
             self.assertEqual(f.read(), b'old-ffmpeg')
 
-        # BtbN 稳定分支解析优先排在首位
+        # BtbN 稳定分支解析优先排在首位（兼容尾部版本号如 -9.1）
         fake_resp = mock.Mock()
         fake_resp.json.return_value = {
             'assets': [
-                {'name': 'ffmpeg-n8.1-latest-win64-gpl.zip', 'browser_download_url': 'https://example.com/n8.1.zip'},
-                {'name': 'ffmpeg-n9.0-latest-win64-gpl.zip', 'browser_download_url': 'https://example.com/n9.0.zip'},
-                {'name': 'ffmpeg-n9.0-latest-win64-lgpl.zip', 'browser_download_url': 'https://example.com/lgpl.zip'},
+                {'name': 'ffmpeg-n8.1-latest-win64-gpl-8.1.zip', 'browser_download_url': 'https://example.com/n8.1.zip'},
+                {'name': 'ffmpeg-n9.1-latest-win64-gpl-9.1.zip', 'browser_download_url': 'https://example.com/n9.1.zip'},
+                {'name': 'ffmpeg-n9.1-latest-win64-lgpl-9.1.zip', 'browser_download_url': 'https://example.com/lgpl.zip'},
             ]
         }
         fake_resp.raise_for_status.return_value = None
         with mock.patch('requests.get', return_value=fake_resp):
             urls = ur._resolve_btbn_gpl_urls()
-        self.assertEqual(urls[0], 'https://example.com/n9.0.zip')
+        self.assertEqual(urls[0], 'https://example.com/n9.1.zip')
 
         # update_pip_deps --dry-run 正常返回 0
         with open(os.path.join(self.tmp.name, 'requirements.txt'), 'w', encoding='utf-8') as f:

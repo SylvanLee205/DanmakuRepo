@@ -40,7 +40,7 @@ FFMPEG_WIN_URLS = (
 
 
 def _resolve_btbn_gpl_urls() -> list[str]:
-    """查询 BtbN 最新 release，把最高版本的 ``n*-latest-win64-gpl.zip`` 排在首位。"""
+    """查询 BtbN 最新 release，把最高版本的 ``n*-latest-win64-gpl*.zip`` 排在首位。"""
     urls: list[str] = []
     try:
         import requests
@@ -55,7 +55,7 @@ def _resolve_btbn_gpl_urls() -> list[str]:
         for a in assets:
             name = str(a.get('name') or '')
             dl = str(a.get('browser_download_url') or '')
-            m = re.match(r'^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl\.zip$', name)
+            m = re.match(r'^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl(?:-\d+\.\d+)?\.zip$', name)
             if m and dl:
                 stable.append(((int(m.group(1)), int(m.group(2))), dl))
         stable.sort(key=lambda x: x[0], reverse=True)
